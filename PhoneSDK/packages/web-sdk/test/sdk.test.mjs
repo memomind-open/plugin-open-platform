@@ -756,6 +756,54 @@ test('aborting an H5-owned recording stops its capture session', async () => {
   ]);
 });
 
+test('short recording reports chunk progress before stop without forwarding observers to Host', async () => {
+  const transport = new FakeTransport();
+  const fixture = recordingFixture('capture-progress-1');
+  transport.send = async function (request) {
+    this.requests.push(request);
+    if (request.method === 'audio.openCapture') return fixture.ticket;
+    if (request.method === 'audio.stopCapture') return fixture.finish();
+    throw new Error(`unexpected method ${request.method}`);
+  };
+  let reportProgress;
+  let ended = 0;
+  const progress = new Promise((resolve) => { reportProgress = resolve; });
+  const capture = await createGMPlugin({ transport }).audio.openRecording({
+    maxDurationMs: 5000,
+    onProgress(snapshot) {
+      reportProgress(snapshot);
+      throw new Error('UI observer failed');
+    },
+    onEnded() { ended += 1; throw new Error('end observer failed'); },
+  });
+  try {
+    const snapshot = await progress;
+    assert.deepEqual(snapshot, { durationMs: 40, frameCount: 2, opusBytes: 5 });
+    assert.equal(Object.isFrozen(snapshot), true);
+    assert.deepEqual(transport.requests.map(({ method }) => method), ['audio.openCapture']);
+    assert.equal('onProgress' in transport.requests[0].params, false);
+    assert.equal('onEnded' in transport.requests[0].params, false);
+    assert.equal(ended, 0);
+  } finally {
+    const result = await capture.stop();
+    assert.deepEqual([...result.data], [1, 2, 3, 4, 5]);
+    assert.equal(result.frameCount, 2);
+    assert.equal(ended, 1);
+  }
+});
+
+test('short recording rejects invalid progress observers before opening native capture', async () => {
+  const transport = new FakeTransport();
+  await assert.rejects(createGMPlugin({ transport }).audio.openRecording({ onProgress: true }), {
+    code: 'INVALID_REQUEST',
+  });
+  assert.equal(transport.requests.length, 0);
+  await assert.rejects(createGMPlugin({ transport }).audio.openRecording({ onEnded: true }), {
+    code: 'INVALID_REQUEST',
+  });
+  assert.equal(transport.requests.length, 0);
+});
+
 test('SDK exposes real-time audio only as a backpressured transferable binary stream', async () => {
   const transport = new FakeTransport();
   let hostPort;

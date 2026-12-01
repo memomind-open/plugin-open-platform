@@ -87,6 +87,10 @@ export interface AudioCaptureOptions extends AudioCaptureCommonOptions {
 }
 
 export interface AudioRecordingOptions extends AudioCaptureCommonOptions {
+  /** Synchronous observer called after each collected audio chunk. */
+  onProgress?: (progress: Readonly<AudioRecordingProgress>) => void;
+  /** Synchronous observer called when the audio stream ends normally. */
+  onEnded?: () => void;
   maxDurationMs?: number;
 }
 
@@ -128,6 +132,13 @@ export interface AudioCaptureStopResult {
 export interface AudioRecordingResult extends AudioCaptureStopResult {
   data: Uint8Array;
   frameLengths: number[];
+}
+
+export interface AudioRecordingProgress {
+  /** Collected audio duration, at 20 ms per Opus frame. */
+  durationMs: number;
+  frameCount: number;
+  opusBytes: number;
 }
 
 export interface AudioRecordingSession {

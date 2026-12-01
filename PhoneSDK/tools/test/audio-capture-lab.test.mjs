@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 
 import {
   AUDIO_LAB_STATE_CHANNEL,
@@ -11,6 +12,80 @@ import { StreamMetrics } from '../../examples/audio-capture-lab/stream-metrics.j
 import { createI18n } from '../../examples/audio-capture-lab/i18n.js';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
+
+test('short recording time stays within its limit while background stop notifications are delayed', async () => {
+  const plugin = await readFile(`${root}/examples/audio-capture-lab/plugin.js`, 'utf8');
+  const clock = plugin.slice(plugin.indexOf('function currentElapsedMs()'),
+    plugin.indexOf('function deviceStateModel()'));
+  const context = { operationStartedAt: 100, performance: { now: () => 23100 },
+    currentCaptureMode: 'recording', currentCapture: { resolvedOptions: { maxDurationMs: 5000 } } };
+  assert.equal(runInNewContext(`${clock}\ncurrentElapsedMs()`, context), 5000);
+  context.currentCaptureMode = 'stream';
+  assert.equal(runInNewContext(`${clock}\ncurrentElapsedMs()`, context), 23000);
+});
+
+test('short recording audio drives device sync without interval ticks and ignores obsolete sessions', async () => {
+  const plugin = await readFile(`${root}/examples/audio-capture-lab/plugin.js`, 'utf8');
+  const startCapture = plugin.slice(plugin.indexOf('async function startCapture()'),
+    plugin.indexOf('async function stopCapture('));
+  let now = 100;
+  let onProgress;
+  let onEnded;
+  let stopCalls = 0;
+  let finishStop;
+  const stopResult = new Promise((resolve) => { finishStop = resolve; });
+  let renders = 0;
+  const syncs = [];
+  const context = {
+    audioAvailable: true, deviceConnected: true, captureOpening: false,
+    currentCapture: undefined, playbackActive: false, captureGeneration: 0,
+    selectedMode: 'recording', lastDeviceMetricSync: 0,
+    metrics: { reset() {} }, renderRecordingMetrics() { renders += 1; },
+    renderStreamMetrics() {}, ui: { finalResult: {}, resolvedOptions: {} },
+    AbortController, performance: { now: () => now },
+    buildCaptureOptions: () => ({ maxDurationMs: 5000 }),
+    setLabState() {}, t: (key) => key, logEvent() {}, updateControls() {},
+    asJson: JSON.stringify, syncDeviceState: () => syncs.push(0),
+    currentElapsedMs: () => now - 100,
+    applyFinalResult() {},
+    gm: { audio: { async openRecording(options) {
+      onProgress = options.onProgress;
+      onEnded = options.onEnded;
+      return { sessionId: 'recording-1', resolvedOptions: {}, stop() {
+        stopCalls += 1;
+        return stopResult;
+      } };
+    } } },
+  };
+  const stopCapture = plugin.slice(plugin.indexOf('async function stopCapture('),
+    plugin.indexOf('function abortCapture()'));
+  const syncRecordingSecond = plugin.slice(plugin.indexOf('function syncRecordingSecond()'),
+    plugin.indexOf('function scheduleDeviceSync('));
+  await runInNewContext(`let stoppingCapture;\n${syncRecordingSecond}\n${startCapture}\n${stopCapture}\nstartCapture();`, context);
+  const initialRenders = renders;
+  now = 1100;
+  onProgress();
+  assert.deepEqual(syncs, [0]);
+  assert.equal(renders, initialRenders + 1);
+  now = 1200;
+  onProgress();
+  assert.deepEqual(syncs, [0]);
+  now = 2100;
+  onProgress();
+  assert.deepEqual(syncs, [0, 0]);
+  // No native stopped event or interval tick: the binary stream alone ends capture.
+  onEnded();
+  onEnded();
+  assert.equal(stopCalls, 1);
+  finishStop({ durationMs: 2000 });
+  await new Promise(setImmediate);
+  assert.equal(context.currentCapture, undefined);
+  assert.equal(context.operationStartedAt, 0);
+  context.captureGeneration += 1;
+  now = 3100;
+  onProgress();
+  assert.deepEqual(syncs, [0, 0]);
+});
 
 test('Audio Capture Lab encodes one bounded big-endian GMP state packet', () => {
   const packet = encodeAudioLabState({
@@ -147,7 +222,7 @@ test('Audio Capture Lab plays transferred Opus in H5 without native playback met
   const plugin = await readFile(`${root}/examples/audio-capture-lab/plugin.js`, 'utf8');
   assert.doesNotMatch(html, /voice-effect|playback\.voice|voice\.(?:original|cute|deep|overlord)/);
   assert.doesNotMatch(plugin, /voiceEffect|voice\.(?:cute|deep|overlord)/);
-  assert.match(plugin, /createRecordingPlayer\(ui\.recordingPlayer, opusRecordingToOgg\)/);
+  assert.match(plugin, /createRecordingPlayer\(ui\.recordingPlayer, opusRecordingToOgg, \{ preferWav: true \}\)/);
   assert.match(plugin, /recordingPlayback\.play\(recordingResult\)/);
   assert.doesNotMatch(plugin, /gm\.audio\.(?:playRecording|stopPlayback)/);
 });
@@ -186,4 +261,56 @@ test('Audio Capture Lab exits the GMP on primary LONG and VERY_LONG actions', as
   const gmp = await readFile(`${root}/../GlassSDK/examples/audio_capture_lab/audio_capture_lab.c`, 'utf8');
   assert.match(gmp, /GM_PLUGIN_BUTTON_ACTION_LONG\s*\|\|[\s\S]*GM_PLUGIN_BUTTON_ACTION_VERY_LONG/);
   assert.match(gmp, /self->host->app_exit\(\)/);
+});
+
+test('500ms recording poll sends changed seconds directly without waiting for audio or catch-up', async () => {
+  const plugin = await readFile(`${root}/examples/audio-capture-lab/plugin.js`, 'utf8');
+  const gate = plugin.slice(plugin.indexOf('function syncRecordingSecond()'),
+    plugin.indexOf('function scheduleDeviceSync('));
+  const timer = plugin.slice(plugin.indexOf('const telemetryTimer ='), plugin.indexOf('function cleanup()'));
+  let poll, elapsedMs = 0;
+  const sends = [];
+  const context = {
+    currentCapture: {}, currentCaptureMode: 'recording', deviceConnected: true,
+    lastRecordingSyncSecond: -1, currentElapsedMs: () => elapsedMs,
+    syncDeviceState: () => sends.push(Math.floor(elapsedMs / 1000)),
+    renderRecordingMetrics() {},
+    window: { setInterval(callback, interval) { assert.equal(interval, 500); poll = callback; } },
+  };
+  runInNewContext(`${gate}\n${timer}`, context);
+  poll(); elapsedMs = 500; poll(); elapsedMs = 1000; poll();
+  runInNewContext('syncRecordingSecond()', context); // Audio and timer share the same gate.
+  assert.deepEqual(sends, [0, 1]);
+  elapsedMs = 4000; poll();
+  assert.deepEqual(sends, [0, 1, 4]); // Report current time, never replay missed seconds.
+  context.deviceConnected = false; elapsedMs = 5000; poll();
+  assert.deepEqual(sends, [0, 1, 4]);
+  context.deviceConnected = true; poll();
+  assert.deepEqual(sends, [0, 1, 4, 5]);
+  context.currentCapture = undefined; elapsedMs = 6000; poll();
+  assert.deepEqual(sends, [0, 1, 4, 5]);
+  context.currentCapture = {}; context.lastRecordingSyncSecond = -1; elapsedMs = 0; poll();
+  assert.equal(sends.at(-1), 0);
+});
+
+test('in-flight recording sends coalesce to the latest time without a retry timer', async () => {
+  const plugin = await readFile(`${root}/examples/audio-capture-lab/plugin.js`, 'utf8');
+  const sync = plugin.slice(plugin.indexOf('async function syncDeviceState()'),
+    plugin.indexOf('function applyProfileDefaults('));
+  let release, second = 1;
+  const waiting = new Promise(resolve => { release = resolve; });
+  const sent = [];
+  const context = {
+    deviceConnected: true, deviceSyncInFlight: false, deviceSyncPending: false,
+    AUDIO_LAB_STATE_CHANNEL: 1, encodeAudioLabState: value => value,
+    deviceStateModel: () => second,
+    gm: { plugin: { async sendMessage(channel, state) {
+      sent.push(state); if (sent.length === 1) await waiting;
+    } } },
+  };
+  const first = runInNewContext(`${sync}\nsyncDeviceState()`, context);
+  second = 2; await runInNewContext('syncDeviceState()', context);
+  second = 3; await runInNewContext('syncDeviceState()', context);
+  release(); await first; await new Promise(setImmediate);
+  assert.deepEqual(sent, [1, 3]);
 });
