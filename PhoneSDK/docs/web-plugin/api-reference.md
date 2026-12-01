@@ -189,6 +189,10 @@ const recording = await gm.audio.openRecording({
   pickupMode: 'frontFocus',
   noiseReduction: true,
   maxDurationMs: 5000,
+  onProgress({ durationMs, frameCount, opusBytes }) {
+    // Runs as audio chunks arrive, independently of page interval timers.
+    updateRecordingStatus({ durationMs, frameCount, opusBytes });
+  },
 });
 
 const result = await recording.stop();
@@ -202,6 +206,21 @@ await audio.play();
 `stop()`. Its in-page buffer is limited to 15 seconds, 750 Opus frames, and
 64 KiB. Exceeding a bound cancels the stream with `BUFFER_OVERFLOW`. The Host
 does not expose a separate recording mode and does not cache the whole result.
+
+The optional synchronous `onProgress` callback receives cumulative
+`{durationMs, frameCount, opusBytes}` after each collected chunk. `durationMs`
+is the collected Opus duration (20 ms per frame), not wall-clock capture time.
+The snapshot is immutable and contains no audio bytes. The callback stays in
+the Web SDK and is never sent to the Host. Synchronous observer exceptions
+are ignored so UI failures do not stop collection. Keep it lightweight; it
+does not guarantee execution while the OS has suspended the WebView.
+
+An optional synchronous `onEnded()` observer runs once when the collected audio
+stream ends normally, independently of the separate `audio.captureState` event.
+Use it to call the recording session's `stop()` and obtain the final result
+when a Host duration limit ends the stream. It is not called on stream errors
+or cancellation. Observer exceptions are ignored and the callback is not sent
+to the Host.
 
 #### Android WebView MessagePort handoff
 

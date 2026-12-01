@@ -179,3 +179,24 @@ test('both plugins ship identical playback/decoder code and licenses', async () 
     );
   }
 });
+
+
+test('WAV preference bypasses Ogg even when native support is advertised', async () => {
+  const audio = new FakeAudio('probably');
+  const player = createRecordingPlayer(audio, () => { throw new Error('Ogg must not be used'); }, { preferWav: true });
+  assert.equal(await player.play(recording), 'wav-pcm');
+  assert.deepEqual(audio.played.map(blob => blob.type), ['audio/wav']);
+  player.stop();
+});
+
+test('5s and 15s short recordings have exact PCM sample durations', async () => {
+  for (const frames of [250, 750]) {
+    const packet = packets[0];
+    const data = new Uint8Array(packet.length * frames);
+    for (let i = 0; i < frames; i++) data.set(packet, i * packet.length);
+    const wav = await opusRecordingToWav({ data, frameLengths: Array(frames).fill(packet.length) });
+    const view = new DataView(await wav.arrayBuffer());
+    assert.equal(view.getUint32(40, true) / view.getUint32(28, true), frames * 0.02);
+    assert.equal(wav.size, 44 + frames * 640);
+  }
+});

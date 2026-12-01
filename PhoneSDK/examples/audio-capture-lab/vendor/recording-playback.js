@@ -65,7 +65,7 @@ export async function opusRecordingToWav(recording, { signal } = {}) {
   }
 }
 
-export function createRecordingPlayer(audio, toOgg) {
+export function createRecordingPlayer(audio, toOgg, { preferWav = false } = {}) {
   let operation;
   let url;
   const release = () => {
@@ -96,7 +96,7 @@ export function createRecordingPlayer(audio, toOgg) {
         checkAbort(signal);
       };
       try {
-        if (audio.canPlayType(OGG_OPUS)) {
+        if (!preferWav && audio.canPlayType(OGG_OPUS)) {
           try {
             await playBlob(toOgg(recording));
             return 'ogg-opus';

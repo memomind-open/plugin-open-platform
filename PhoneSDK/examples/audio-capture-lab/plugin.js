@@ -58,16 +58,19 @@ let captureAbortController;
 let consumePromise;
 let operationStartedAt = 0;
 let recordingResult;
-const recordingPlayback = createRecordingPlayer(ui.recordingPlayer, opusRecordingToOgg);
+// Keep short-recording duration independent of native Ogg/Opus estimates.
+const recordingPlayback = createRecordingPlayer(ui.recordingPlayer, opusRecordingToOgg, { preferWav: true });
 let playbackActive = false;
 let currentState = 'unavailable';
 let lastErrorCode;
 let lastMetricRender = 0;
 let lastDeviceMetricSync = 0;
+let lastRecordingSyncSecond = -1;
 let deviceSyncTimer;
 let deviceSyncInFlight = false;
 let deviceSyncPending = false;
 let captureGeneration = 0;
+let stoppingCapture;
 
 for (let duration = 20; duration <= 200; duration += 20) {
   const option = document.createElement('option');
@@ -152,7 +155,10 @@ function renderStreamMetrics(snapshot = metrics.snapshot()) {
 }
 
 function currentElapsedMs() {
-  return operationStartedAt ? Math.max(0, performance.now() - operationStartedAt) : 0;
+  const elapsedMs = operationStartedAt ? Math.max(0, performance.now() - operationStartedAt) : 0;
+  const limit = currentCapture?.resolvedOptions?.maxDurationMs;
+  return currentCaptureMode === 'recording' && Number.isFinite(limit)
+    ? Math.min(elapsedMs, limit) : elapsedMs;
 }
 
 function deviceStateModel() {
@@ -171,6 +177,14 @@ function deviceStateModel() {
     errorCode: lastErrorCode,
     language: i18n.language,
   };
+}
+
+function syncRecordingSecond() {
+  if (!deviceConnected || !currentCapture || currentCaptureMode !== 'recording') return;
+  const second = Math.floor(currentElapsedMs() / 1000);
+  if (second === lastRecordingSyncSecond) return;
+  lastRecordingSyncSecond = second;
+  void syncDeviceState();
 }
 
 function scheduleDeviceSync(delay = 40) {
@@ -193,7 +207,7 @@ async function syncDeviceState() {
     deviceSyncInFlight = false;
     if (deviceSyncPending) {
       deviceSyncPending = false;
-      scheduleDeviceSync(80);
+      void syncDeviceState();
     }
   }
 }
@@ -342,13 +356,27 @@ async function startCapture() {
   delete requestForDisplay.signal;
   captureOpening = true;
   operationStartedAt = performance.now();
+  lastRecordingSyncSecond = -1;
+  let recordingEnded = false;
   setLabState('starting', t(selectedMode === 'recording'
     ? 'notice.openingRecording' : 'notice.openingStream'));
   logEvent('capture.request', requestForDisplay);
   try {
     const mode = selectedMode;
     const session = mode === 'recording'
-      ? await gm.audio.openRecording(options)
+      ? await gm.audio.openRecording({
+        ...options,
+        onProgress() {
+          if (generation !== captureGeneration || abortController.signal.aborted) return;
+          renderRecordingMetrics();
+          syncRecordingSecond();
+        },
+        onEnded() {
+          if (generation !== captureGeneration || abortController.signal.aborted) return;
+          recordingEnded = true;
+          if (currentCapture) void stopCapture('stream-end');
+        },
+      })
       : await gm.audio.openCapture(options);
     if (generation !== captureGeneration || abortController.signal.aborted) {
       captureOpening = false;
@@ -366,6 +394,7 @@ async function startCapture() {
     setLabState(activeState, t(mode === 'recording'
       ? 'notice.recording' : 'notice.streaming'));
     if (mode === 'stream') consumePromise = consumeStream(session, generation);
+    if (mode === 'recording' && recordingEnded) void stopCapture('stream-end');
   } catch (error) {
     captureOpening = false;
     currentCapture = undefined;
@@ -388,6 +417,8 @@ async function startCapture() {
 async function stopCapture(reason = 'user') {
   const session = currentCapture;
   if (!session) return;
+  if (stoppingCapture === session) return;
+  stoppingCapture = session;
   const mode = currentCaptureMode;
   setLabState('stopping', t('notice.stopping'));
   logEvent('capture.stop', { sessionId: session.sessionId, reason });
@@ -407,6 +438,7 @@ async function stopCapture(reason = 'user') {
     logEvent('capture.error', { code: errorCode(error), message: error.message });
     setLabState('error', t('notice.stopFailed', { message: error.message }), errorCode(error));
   } finally {
+    if (stoppingCapture === session) stoppingCapture = undefined;
     captureAbortController = undefined;
     updateControls();
   }
@@ -471,6 +503,15 @@ gm.audio.onCaptureState((event) => {
     operationStartedAt = 0;
     setLabState('error', event.message ?? event.errorCode ?? t('notice.audioFailed'), event.errorCode);
   }
+});
+
+ui.recordingPlayer.addEventListener('loadedmetadata', () => {
+  logEvent('playback.metadata', {
+    durationMs: Number.isFinite(ui.recordingPlayer.duration)
+      ? Math.round(ui.recordingPlayer.duration * 1000) : null,
+    encodedDurationMs: recordingResult ? recordingResult.frameLengths.length * 20 : null,
+    frameCount: recordingResult?.frameCount,
+  });
 });
 
 ui.recordingPlayer.addEventListener('ended', () => {
@@ -567,11 +608,15 @@ async function initialize() {
 
 const telemetryTimer = window.setInterval(() => {
   if (!currentCapture) return;
-  if (currentCaptureMode === 'recording') renderRecordingMetrics();
-  else renderStreamMetrics();
-  if (performance.now() - lastDeviceMetricSync >= 1000) {
-    lastDeviceMetricSync = performance.now();
-    scheduleDeviceSync(0);
+  if (currentCaptureMode === 'recording') {
+    renderRecordingMetrics();
+    syncRecordingSecond();
+  } else {
+    renderStreamMetrics();
+    if (performance.now() - lastDeviceMetricSync >= 1000) {
+      lastDeviceMetricSync = performance.now();
+      scheduleDeviceSync(0);
+    }
   }
 }, 500);
 

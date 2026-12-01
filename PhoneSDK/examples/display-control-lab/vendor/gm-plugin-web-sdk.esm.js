@@ -618,8 +618,14 @@ export function createGMPlugin({
     return openAudioCapture(ticket, call, signal);
   };
 
-  const openRecording = async ({ signal, maxDurationMs = SHORT_RECORDING_LIMITS.maxDurationMs, ...options } = {}) => {
+  const openRecording = async ({ signal, onProgress, onEnded, maxDurationMs = SHORT_RECORDING_LIMITS.maxDurationMs, ...options } = {}) => {
     validateCaptureSignal(signal);
+    if (onProgress !== undefined && typeof onProgress !== 'function') {
+      throw new GMPluginError('INVALID_REQUEST', 'short recording onProgress must be a function');
+    }
+    if (onEnded !== undefined && typeof onEnded !== 'function') {
+      throw new GMPluginError('INVALID_REQUEST', 'short recording onEnded must be a function');
+    }
     if (!Number.isInteger(maxDurationMs) || maxDurationMs < 1000 ||
         maxDurationMs > SHORT_RECORDING_LIMITS.maxDurationMs) {
       throw new GMPluginError(
@@ -639,7 +645,14 @@ export function createGMPlugin({
       signal,
     });
     let recordingError;
-    const recording = collectRecording(capture.stream, SHORT_RECORDING_LIMITS).catch((error) => {
+    const recording = collectRecording(capture.stream, SHORT_RECORDING_LIMITS, onProgress).then((result) => {
+      try {
+        onEnded?.();
+      } catch {
+        // A UI observer must not invalidate a completed recording.
+      }
+      return result;
+    }).catch((error) => {
       recordingError = error;
       void capture.stop().catch(() => {});
       return null;
@@ -838,7 +851,7 @@ function openAudioCapture(ticket, call, signal) {
   return session;
 }
 
-async function collectRecording(stream, limits) {
+async function collectRecording(stream, limits, onProgress) {
   const reader = stream.getReader();
   const chunks = [];
   const frameLengths = [];
@@ -856,6 +869,15 @@ async function collectRecording(stream, limits) {
       chunks.push(value.data.slice());
       frameLengths.push(...value.frameLengths);
       byteLength += value.data.byteLength;
+      try {
+        onProgress?.(Object.freeze({
+          durationMs: frameLengths.length * 20,
+          frameCount: frameLengths.length,
+          opusBytes: byteLength,
+        }));
+      } catch {
+        // A UI observer must not interrupt audio collection.
+      }
     }
   } finally {
     reader.releaseLock();

@@ -14,9 +14,11 @@ audio to a server. It exists to expose the exact Host contract:
 - the short-recording tab uses the Web SDK-only `openRecording()` helper, which
   immediately consumes that same stream and returns bounded Opus bytes to H5;
 - `captureState` drives native capture UI; playback is ordinary H5 `<audio>`;
-- playback checks Ogg/Opus support and uses local PCM WAV decoding on unsupported
-  browsers such as iOS 16. Format failures retry WAV; permission errors remain
-  errors. The bundled pure JavaScript decoder needs no network/WASM/eval grant;
+- short-recording playback uses local PCM WAV decoding, even when the browser
+  advertises Ogg/Opus support, to avoid native Ogg media timeline overestimates
+  (WebKit bug 293310). WAV length follows collected samples, not the configured
+  maximum or Host wall-clock duration. The bundled pure JavaScript decoder
+  needs no network/WASM/eval grant;
 - hiding or backgrounding the Web plugin does not call `stop()` or abort an
   opening capture; capture continues until the user stops it, a user-selected
   duration limit is reached, the page is actually unloaded, or the Host/system
@@ -45,6 +47,17 @@ Common capture options:
 Short recording demonstrates the Web SDK's 1-15 second, 750-frame, and 64 KiB
 in-page limits plus H5 playback of the transferred Opus recording. These are
 not Host capture modes or Host-side recording buffers.
+Short recording checks elapsed whole seconds every 500 ms, independently of audio
+arrival. A changed second sends immediately, with no additional page timeout.
+SDK audio progress shares the same second gate, so it remains an extra trigger
+without duplicate per-second updates. In-flight updates coalesce to the latest
+state and drain directly after ACK; missed seconds are never replayed. WebKit
+background suspension can still delay both paths.
+A normal
+stream-end callback also finalizes the recording if the separate Host stopped
+event is delayed; concurrent stop notifications are coalesced.
+The short-recording clock is capped at the resolved duration limit while
+background terminal notifications are pending.
 
 Real-time capture demonstrates `interactive`, `balanced`, `reliable`, and `custom`
 profiles. Custom mode exposes 20-200 ms chunks, a 100-5000 ms Host queue,
@@ -82,3 +95,8 @@ passes through plugin Bluetooth messages. The Web stream consumer discards
 each Opus chunk after updating metrics. Replace that isolated consumption point
 with an application-owned binary network sink when building real-time
 translation or assistant features.
+
+Playback diagnostics record `playback.format` (expected `wav-pcm`) and
+`playback.metadata` with the player duration and encoded frame duration. A
+configured 15-second limit can yield slightly less audio due to startup and
+frame delivery; no silence is added to force a 15-second file.
