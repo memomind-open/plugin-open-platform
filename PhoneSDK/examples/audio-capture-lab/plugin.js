@@ -47,6 +47,11 @@ const PROFILE_DEFAULTS = Object.freeze({
 });
 
 const metrics = new StreamMetrics();
+const EVENT_LOG_LIMIT = 80;
+const pendingEvents = [];
+let runtimeState;
+let initialLifecyclePending = true;
+let phoneRenderingSuspended = false;
 let selectedMode = 'recording';
 let audioCapability;
 let audioAvailable = false;
@@ -58,6 +63,7 @@ let captureAbortController;
 let consumePromise;
 let operationStartedAt = 0;
 let recordingResult;
+let finalStreamMetrics;
 // Keep short-recording duration independent of native Ogg/Opus estimates.
 const recordingPlayback = createRecordingPlayer(ui.recordingPlayer, opusRecordingToOgg, { preferWav: true });
 let playbackActive = false;
@@ -116,20 +122,31 @@ function setLabState(state, message, code) {
 }
 
 function logEvent(kind, data = {}) {
+  const entry = { kind, data, timestamp: Date.now() };
+  if (phoneRenderingSuspended) {
+    pendingEvents.push(entry);
+    if (pendingEvents.length > EVENT_LOG_LIMIT) pendingEvents.shift();
+  } else {
+    renderEvent(entry);
+  }
+}
+
+function renderEvent({ kind, data, timestamp }) {
   const item = document.createElement('li');
   const time = document.createElement('span');
   const label = document.createElement('strong');
   const detail = document.createElement('span');
-  time.textContent = new Date().toLocaleTimeString([], { hour12: false });
+  time.textContent = new Date(timestamp).toLocaleTimeString([], { hour12: false });
   label.textContent = kind;
   const serialized = typeof data === 'string' ? data : JSON.stringify(data);
   detail.textContent = serialized.length > 260 ? `${serialized.slice(0, 257)}…` : serialized;
   item.append(time, label, detail);
   ui.eventLog.prepend(item);
-  while (ui.eventLog.children.length > 80) ui.eventLog.lastElementChild.remove();
+  while (ui.eventLog.children.length > EVENT_LOG_LIMIT) ui.eventLog.lastElementChild.remove();
 }
 
-function renderRecordingMetrics(result) {
+function renderRecordingMetrics(result = recordingResult) {
+  if (phoneRenderingSuspended) return;
   const active = selectedMode === 'recording' && (captureOpening || currentCaptureMode === 'recording');
   const durationMs = result?.durationMs ?? (active ? currentElapsedMs() : 0);
   ui.recordingMetricDuration.textContent = formatElapsed(durationMs);
@@ -139,7 +156,9 @@ function renderRecordingMetrics(result) {
     ? formatBytes(result.opusBytes) : '—';
 }
 
-function renderStreamMetrics(snapshot = metrics.snapshot()) {
+function renderStreamMetrics() {
+  if (phoneRenderingSuspended) return;
+  const snapshot = finalStreamMetrics ?? metrics.snapshot();
   ui.metricElapsed.textContent = formatElapsed(snapshot.elapsedMs);
   ui.metricChunks.textContent = snapshot.chunkCount.toLocaleString();
   ui.metricFrames.textContent = snapshot.frameCount.toLocaleString();
@@ -152,6 +171,48 @@ function renderStreamMetrics(snapshot = metrics.snapshot()) {
   ui.lastChunk.textContent = snapshot.latestSequence === null
     ? t('diagnostics.noChunk')
     : `sequence=${snapshot.latestSequence} / timestampUs=${snapshot.latestTimestampUs} / duration=${snapshot.latestDurationMs}ms / frameLengths=[${snapshot.latestFrameLengths.join(', ')}]`;
+}
+
+function syncPhoneRenderingState() {
+  const suspended = document.hidden || initialLifecyclePending || runtimeState === 'suspended'
+    || runtimeState === 'stopped' || runtimeState === 'failed';
+  if (suspended === phoneRenderingSuspended) return;
+  phoneRenderingSuspended = suspended;
+  const { dataset } = document.documentElement;
+  if (suspended) {
+    dataset.renderingSuspended = 'true';
+    return;
+  }
+  delete dataset.renderingSuspended;
+  for (const entry of pendingEvents) renderEvent(entry);
+  pendingEvents.length = 0;
+  lastMetricRender = performance.now();
+  renderRecordingMetrics();
+  renderStreamMetrics();
+}
+
+function handleRuntimeLifecycle({ state }) {
+  if (state === runtimeState) return;
+  initialLifecyclePending = false;
+  runtimeState = state;
+  syncPhoneRenderingState();
+  logEvent('runtime.lifecycle', { state });
+}
+
+async function syncInitialRuntimeLifecycle(ready) {
+  let lifecycle;
+  try {
+    await ready;
+    if (!initialLifecyclePending) return;
+    lifecycle = await gm.runtime.getLifecycleState();
+  } catch {
+    // Fall back to page visibility and future lifecycle events.
+  }
+  // A live event or page cleanup can supersede the initial request.
+  if (!initialLifecyclePending) return;
+  initialLifecyclePending = false;
+  runtimeState = lifecycle?.state;
+  syncPhoneRenderingState();
 }
 
 function currentElapsedMs() {
@@ -289,10 +350,7 @@ function applyFinalResult(result, mode) {
     recordingResult = result;
     renderRecordingMetrics(result);
   }
-  if (mode === 'stream') {
-    const snapshot = metrics.snapshot();
-    renderStreamMetrics(snapshot);
-  }
+  if (mode === 'stream') renderStreamMetrics();
   updateControls();
 }
 
@@ -310,17 +368,19 @@ async function consumeStream(session, generation) {
       if (generation !== captureGeneration) break;
       const delay = Number(ui.consumerDelay.value);
       if (delay > 0) await new Promise((resolve) => window.setTimeout(resolve, delay));
-      const snapshot = metrics.add(chunk);
+      metrics.add(chunk);
       const now = performance.now();
-      if (now - lastMetricRender >= 200) {
+      if (!phoneRenderingSuspended && now - lastMetricRender >= 200) {
         lastMetricRender = now;
-        renderStreamMetrics(snapshot);
+        renderStreamMetrics();
       }
       if (now - lastDeviceMetricSync >= 1000) {
         lastDeviceMetricSync = now;
         scheduleDeviceSync(0);
       }
-      if (chunk.discontinuity) logEvent('stream.drop', { sequence: chunk.sequence, droppedFrameCount: chunk.droppedFrameCount });
+      if (chunk.discontinuity && !phoneRenderingSuspended) {
+        logEvent('stream.drop', { sequence: chunk.sequence, droppedFrameCount: chunk.droppedFrameCount });
+      }
     }
     logEvent('stream.end', metrics.snapshot());
   } catch (error) {
@@ -329,7 +389,10 @@ async function consumeStream(session, generation) {
     setLabState('error', t('notice.streamFailed', { message: error.message }), errorCode(error));
   } finally {
     reader?.releaseLock?.();
-    renderStreamMetrics();
+    if (generation === captureGeneration) {
+      finalStreamMetrics = metrics.snapshot();
+      renderStreamMetrics();
+    }
   }
 }
 
@@ -337,6 +400,7 @@ async function startCapture() {
   if (!audioAvailable || !deviceConnected || captureOpening || currentCapture || playbackActive) return;
   const generation = ++captureGeneration;
   recordingResult = undefined;
+  finalStreamMetrics = undefined;
   metrics.reset();
   renderRecordingMetrics();
   renderStreamMetrics();
@@ -484,6 +548,10 @@ async function stopActiveOperation(reason) {
   else setNotice(t('notice.noOperation'));
 }
 
+const offRuntimeLifecycle = gm.on('runtime.lifecycleChanged', handleRuntimeLifecycle);
+document.addEventListener('visibilitychange', syncPhoneRenderingState);
+syncPhoneRenderingState();
+
 gm.audio.onCaptureState((event) => {
   logEvent('capture.state', event);
   if (event.state === 'starting') setLabState('starting');
@@ -565,14 +633,19 @@ ui.stopCapture.addEventListener('click', () => void stopCapture('phone-button'))
 ui.abortCapture.addEventListener('click', abortCapture);
 ui.playRecording.addEventListener('click', () => void playRecording());
 ui.stopPlayback.addEventListener('click', () => void stopPlayback());
-ui.clearEvents.addEventListener('click', () => { ui.eventLog.replaceChildren(); });
+ui.clearEvents.addEventListener('click', () => {
+  pendingEvents.length = 0;
+  ui.eventLog.replaceChildren();
+});
 
 async function initialize() {
   setMode('recording');
   renderRecordingMetrics();
   renderStreamMetrics();
   try {
-    await gm.ready();
+    const ready = gm.ready();
+    void syncInitialRuntimeLifecycle(ready);
+    await ready;
     const capabilities = await gm.runtime.getCapabilities();
     audioCapability = capabilities.audio;
     ui.capabilityJson.textContent = audioCapability ? asJson(audioCapability) : t('empty.noCapability');
@@ -621,6 +694,9 @@ const telemetryTimer = window.setInterval(() => {
 }, 500);
 
 function cleanup() {
+  initialLifecyclePending = false;
+  offRuntimeLifecycle();
+  document.removeEventListener('visibilitychange', syncPhoneRenderingState);
   window.clearInterval(telemetryTimer);
   window.clearTimeout(deviceSyncTimer);
   captureGeneration += 1;
