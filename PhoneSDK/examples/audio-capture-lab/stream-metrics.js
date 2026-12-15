@@ -31,7 +31,6 @@ export class StreamMetrics {
     this.latestFrameLengths = [...chunk.frameLengths];
     this.queueLatencyMs = chunk.queueLatencyMs;
     this.maxQueueLatencyMs = Math.max(this.maxQueueLatencyMs, chunk.queueLatencyMs);
-    return this.snapshot();
   }
 
   snapshot() {

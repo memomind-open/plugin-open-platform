@@ -39,7 +39,7 @@ test('short recording audio drives device sync without interval ticks and ignore
   const context = {
     audioAvailable: true, deviceConnected: true, captureOpening: false,
     currentCapture: undefined, playbackActive: false, captureGeneration: 0,
-    selectedMode: 'recording', lastDeviceMetricSync: 0,
+    selectedMode: 'recording', lastDeviceMetricSync: 0, finalStreamMetrics: undefined,
     metrics: { reset() {} }, renderRecordingMetrics() { renders += 1; },
     renderStreamMetrics() {}, ui: { finalResult: {}, resolvedOptions: {} },
     AbortController, performance: { now: () => now },
@@ -115,11 +115,12 @@ test('Audio Capture Lab stream metrics aggregate chunk and drop metadata', () =>
     queueLatencyMs: 18, data: new Uint8Array(82),
   });
   now = 1400;
-  const snapshot = metrics.add({
+  metrics.add({
     sequence: 5, timestampUs: 120_000, durationMs: 40, frameCount: 2,
     frameLengths: [41, 41], droppedFrameCount: 0, discontinuity: false,
     queueLatencyMs: 9, data: new Uint8Array(82),
   });
+  const snapshot = metrics.snapshot();
   assert.equal(snapshot.chunkCount, 2);
   assert.equal(snapshot.frameCount, 4);
   assert.equal(snapshot.byteCount, 164);
@@ -241,10 +242,8 @@ test('Audio Capture Lab separates recording results from stream-only metrics', a
   assert.match(plugin, /streamMetrics\.classList\.toggle\('hidden', mode !== 'stream'\)/);
 });
 
-test('Audio Capture Lab does not stop capture when the page becomes hidden', async () => {
+test('Audio Capture Lab cleans up on unload and accepts explicit stop actions', async () => {
   const plugin = await readFile(`${root}/examples/audio-capture-lab/plugin.js`, 'utf8');
-  assert.doesNotMatch(plugin, /document\.visibilityState/);
-  assert.doesNotMatch(plugin, /visibilitychange/);
   assert.doesNotMatch(plugin, /pagehide/);
   assert.doesNotMatch(plugin, /Audio Capture Lab lifecycle ended/);
   assert.match(plugin, /const telemetryTimer = window\.setInterval/);
@@ -255,6 +254,161 @@ test('Audio Capture Lab does not stop capture when the page becomes hidden', asy
   assert.match(plugin, /recordingPlayback\.stop\(\)/);
   assert.match(plugin, /ui\.stopCapture\.addEventListener\('click', \(\) => void stopCapture\('phone-button'\)\)/);
   assert.match(plugin, /event\.action === 'single'\) void stopActiveOperation\('glasses-button'\)/);
+});
+
+test('suspension pauses phone telemetry while streaming and glasses controls continue', async () => {
+  const plugin = await readFile(`${root}/examples/audio-capture-lab/plugin.js`, 'utf8');
+  const elements = new Map();
+  const createElement = () => ({
+    children: [],
+    dataset: {},
+    classList: { toggle() {} },
+    addEventListener() {},
+    append(...children) { this.children.push(...children); },
+    prepend(child) { this.children.unshift(child); },
+    querySelector() { return this.label ??= createElement(); },
+  });
+  const element = (id) => {
+    if (!elements.has(id)) elements.set(id, createElement());
+    return elements.get(id);
+  };
+  const document = Object.assign(new EventTarget(), {
+    hidden: true,
+    documentElement: createElement(),
+    createElement,
+    querySelector: element,
+    querySelectorAll: () => [],
+  });
+  const setHidden = (hidden) => {
+    document.hidden = hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  const renderingSuspended = () => document.documentElement.dataset.renderingSuspended;
+  let now = 100;
+  let controller;
+  let onLifecycle;
+  let onButton;
+  let poll;
+  let sync;
+  let cleanup;
+  let stopCalls = 0;
+  const packets = [];
+  const stream = new ReadableStream({ start(value) { controller = value; } });
+  const session = {
+    sessionId: 'stream-1',
+    resolvedOptions: {},
+    stream,
+    async stop() {
+      stopCalls += 1;
+      controller.close();
+      return { sessionId: this.sessionId };
+    },
+  };
+  const context = {
+    StreamMetrics: class extends StreamMetrics { constructor() { super(() => now); } },
+    AUDIO_LAB_STATE_CHANNEL, encodeAudioLabState, AbortController,
+    createI18n: () => ({ apply() {}, t: (key) => key, language: 'en' }),
+    createRecordingPlayer: () => ({ stop() {} }),
+    opusRecordingToOgg() {},
+    createGMPlugin: () => ({
+      ready: async () => {},
+      on(name, listener) {
+        assert.equal(name, 'runtime.lifecycleChanged');
+        onLifecycle = listener;
+        return () => { onLifecycle = undefined; };
+      },
+      runtime: { getCapabilities: async () => ({
+        audio: { transport: 'message-port', payload: 'binary-envelope-v1' },
+      }) },
+      audio: { onCaptureState() {}, openCapture: async () => session },
+      device: {
+        getInfo: async () => ({ connected: true }),
+        subscribeEvents: async () => {},
+        onButton(listener) { onButton = listener; },
+        onConnection() {},
+      },
+      plugin: { sendMessage: async (_channel, packet) => packets.push(new DataView(packet.buffer)) },
+    }),
+    document,
+    performance: { now: () => now },
+    window: {
+      addEventListener(_name, listener) { cleanup = listener; },
+      setInterval(listener) { poll = listener; },
+      setTimeout(listener) { sync = listener; },
+      clearInterval() {},
+      clearTimeout() {},
+    },
+  };
+  runInNewContext(plugin.replace(/^import .*;\n/gm, ''), context);
+  await new Promise(setImmediate);
+  const log = element('#event-log');
+  assert.equal(renderingSuspended(), 'true');
+  assert.equal(log.children.length, 0);
+  setHidden(false);
+  assert.equal(renderingSuspended(), undefined);
+  assert.ok(log.children.some((entry) => entry.children[1].textContent === 'runtime.ready'));
+  await runInNewContext('setMode("stream"); startCapture();', context);
+  const addChunk = async (sequence, discontinuity = false) => {
+    now += 1000;
+    controller.enqueue({
+      sequence, discontinuity, droppedFrameCount: discontinuity ? 2 : 0,
+      timestampUs: sequence * 40_000, durationMs: 40, frameCount: 2,
+      frameLengths: [40, 40], queueLatencyMs: sequence, data: new Uint8Array(80),
+    });
+    await new Promise(setImmediate);
+  };
+  await addChunk(1);
+  const eventCount = log.children.length;
+  setHidden(true);
+  assert.equal(renderingSuspended(), 'true');
+  await addChunk(2, true);
+  poll();
+  sync();
+  assert.equal(element('#metric-chunks').textContent, '1');
+  assert.equal(log.children.length, eventCount);
+  assert.equal(packets.at(-1).getUint32(12), 2);
+  assert.equal(packets.at(-1).getUint32(16), 2);
+  assert.equal(stopCalls, 0);
+
+  onLifecycle({ state: 'suspended' });
+  onLifecycle({ state: 'suspended' });
+  setHidden(false);
+  assert.equal(renderingSuspended(), 'true');
+  assert.equal(element('#metric-chunks').textContent, '1');
+  assert.equal(log.children.length, eventCount);
+  onLifecycle({ state: 'running' });
+  assert.equal(renderingSuspended(), undefined);
+  assert.equal(element('#metric-chunks').textContent, '2');
+  assert.equal(element('#metric-frames').textContent, '4');
+  assert.equal(element('#metric-dropped').textContent, '2');
+  assert.equal(element('#metric-discontinuities').textContent, '1');
+  assert.equal(element('#metric-latency').textContent, '2 ms');
+  assert.match(element('#last-chunk').textContent, /sequence=2/);
+  assert.equal(log.children.length, eventCount + 2);
+  onLifecycle({ state: 'running' });
+  assert.equal(log.children.length, eventCount + 2);
+
+  onLifecycle({ state: 'suspended' });
+  assert.equal(renderingSuspended(), 'true');
+  setHidden(true);
+  await addChunk(3);
+  onButton({ action: 'single' });
+  await new Promise(setImmediate);
+  assert.equal(stopCalls, 1);
+  assert.equal(element('#metric-chunks').textContent, '2');
+  now += 60_000;
+  onLifecycle({ state: 'running' });
+  assert.equal(renderingSuspended(), 'true');
+  assert.equal(element('#metric-chunks').textContent, '2');
+  setHidden(false);
+  assert.equal(renderingSuspended(), undefined);
+  assert.equal(element('#metric-chunks').textContent, '3');
+  assert.equal(element('#metric-elapsed').textContent, '00:03');
+  assert.ok(log.children.some((entry) => entry.children[1].textContent === 'capture.stop'));
+  cleanup();
+  assert.equal(onLifecycle, undefined);
+  setHidden(true);
+  assert.equal(renderingSuspended(), undefined);
 });
 
 test('Audio Capture Lab exits the GMP on primary LONG and VERY_LONG actions', async () => {

@@ -32,6 +32,12 @@ and event data remain available in collapsed advanced and diagnostics panels.
 Recording mode presents only duration, Opus frame count, and encoded size;
 stream-only chunk, queue, drop, and discontinuity metrics stay hidden until
 real-time streaming is selected.
+When the page is hidden or the Host reports `suspended`, `stopped`, or
+`failed`, the status-dot animation stops and phone metrics and the event list
+pause. During suspension, capture and glasses synchronization can continue.
+Stream diagnostics keep counting frames, drops, and discontinuities while
+capture is active. When the page is visible and the Host allows rendering, the
+phone shows the latest metrics and buffered lifecycle, stop, and error events.
 English and Chinese are selected from the header; each run initially follows
 the phone language and a manual switch lasts only for that run.
 

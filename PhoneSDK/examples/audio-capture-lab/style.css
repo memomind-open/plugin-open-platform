@@ -75,6 +75,7 @@ h2 { margin-bottom: 0; font-size: 18px; }
 .hero-state[data-state="recording"] .state-dot,
 .hero-state[data-state="streaming"] .state-dot,
 .hero-state[data-state="playback"] .state-dot { background: var(--danger); animation: pulse 1.15s ease-in-out infinite; }
+html[data-rendering-suspended="true"] .hero-state .state-dot { animation: none; }
 .hero-state[data-state="error"] .state-dot { background: var(--danger); }
 @keyframes pulse { 50% { opacity: .4; transform: scale(.72); } }
 
