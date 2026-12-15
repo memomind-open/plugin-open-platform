@@ -63,6 +63,28 @@ def checksum(data):
         value = ((value ^ byte)*16777619) & 0xffffffff
     return value
 
+def outline(data):
+    def solid(x, y):
+        if not (0 <= x < SIZE and 0 <= y < SIZE):
+            return 0
+        byte = data[y*(SIZE//2)+x//2]
+        return int(((byte & 15) if x&1 else byte>>4) >= 2)
+    result = []
+    for axis in range(2):
+        for row in range(SIZE+1):
+            run, direction = -1, 0
+            for col in range(SIZE+1):
+                before = solid(row-1,col) if axis else solid(col,row-1)
+                after = solid(row,col) if axis else solid(col,row)
+                edge = after-before
+                if edge == direction:
+                    continue
+                if direction:
+                    result.append((row,run,row,col,6 if direction>0 else 4) if axis
+                                  else (run,row,col,row,7 if direction>0 else 3))
+                run, direction = col, edge
+    return result
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path)
@@ -70,11 +92,14 @@ def main():
     front = arrays(args.source / 'src/artwork.c')
     output = Path(__file__).resolve().parents[1] / 'spatial_assets.h'
     offsets, data, checksums = [0], bytearray(), []
+    edges, edge_offsets = [], [0]
     for name in NAMES:
         packed = pack(Image.open(io.BytesIO(front[f'{name}_png'])))
         data.extend(compress(packed))
         checksums.append(checksum(packed))
         offsets.append(len(data))
+        edges.extend(outline(packed))
+        edge_offsets.append(len(edges))
     lines = ['/* Generated from the desktop spatial preview; do not edit by hand. */',
              '#ifndef SPATIAL_ASSETS_H', '#define SPATIAL_ASSETS_H',
              '#include <stdint.h>', '#define SPATIAL_ART_SIZE 96',
@@ -83,6 +108,10 @@ def main():
              ','.join(map(str, offsets)) + '};',
              'static const uint8_t spatial_art[] = {']
     lines += [','.join(f'0x{x:02x}' for x in data[i:i+24]) + ',' for i in range(0, len(data), 24)]
+    lines += ['};', 'static const uint16_t spatial_edge_offsets[7] = {',
+              ','.join(map(str,edge_offsets))+'};',
+              'static const uint8_t spatial_edges[][5] = {']
+    lines += ['{'+','.join(map(str,edge))+'},' for edge in edges]
     lines += ['};', '#ifdef SPATIAL_TEST_CHECKSUMS',
               'static const uint32_t spatial_checksums[6] = {',
               ','.join(str(n)+'U' for n in checksums)+'};', '#endif', '#endif', '']

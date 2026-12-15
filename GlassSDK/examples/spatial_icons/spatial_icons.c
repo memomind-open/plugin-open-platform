@@ -24,14 +24,15 @@ void *memset(void *dst, int value, size_t n)
 
 #define MAX_ICON 144
 #define ICON_BYTES (64 + MAX_ICON * MAX_ICON / 2)
-#define GRID_LINES 13
+#define SHADOW_WIDTH 108
+#define SHADOW_HEIGHT 24
+#define SHADOW_BYTES (64 + SHADOW_WIDTH * SHADOW_HEIGHT / 2)
 #define RING_POINTS 25
 
 static const char *const names[2][SP_COUNT] = {
     {"News", "Record", "Navigate", "Prompter", "Translate", "Music"},
     {"新闻", "录音", "导航", "提词", "翻译", "音乐"}
 };
-static const char *const titles[2] = {"SPATIAL ICONS", "空间图标"};
 static const int16_t circle[24][2] = {
     {1024,0},{989,265},{887,512},{724,724},{512,887},{265,989},
     {0,1024},{-265,989},{-512,887},{-724,724},{-887,512},{-989,265},
@@ -42,12 +43,13 @@ typedef struct {
     gm_plugin_lvgl_obj_t *image, *caption, *shadow;
     gm_plugin_lvgl_image_dsc_t descriptor;
     int angle, size, light;
+    int shadow_width, shadow_height;
 } sp_sprite_t;
 static struct {
     const gm_plugin_host_api_t *host;
     const gm_plugin_lvgl_api_t *ui;
-    gm_plugin_lvgl_obj_t *root, *pulse[2], *title;
-    gm_plugin_lvgl_point_t grid[GRID_LINES][2], ring[2][RING_POINTS];
+    gm_plugin_lvgl_obj_t *root, *pulse[2];
+    gm_plugin_lvgl_point_t ring[2][RING_POINTS];
     sp_sprite_t sprites[SP_COUNT];
     sp_motion_t motion;
     int width, height, scale;
@@ -60,6 +62,7 @@ static struct {
 static example_call_ui_t s_call_ui;
 #define call_ui s_call_ui
 _Alignas(4) static uint8_t pixels[SP_COUNT][ICON_BYTES];
+_Alignas(4) static uint8_t shadow_pixels[SP_COUNT][SHADOW_BYTES];
 static uint8_t decoded[SPATIAL_ART_SIZE*SPATIAL_ART_SIZE/2];
 
 static unsigned read_language(void)
@@ -94,6 +97,7 @@ static void plain(gm_plugin_lvgl_obj_t *obj)
 static bool decode(int icon)
 {
     if (icon<0 || icon>=SPATIAL_TEXTURE_COUNT) return false;
+    sp_geometry_icon=(unsigned)icon;
     unsigned n=(unsigned)icon;
     uint32_t pos=spatial_offsets[n], end=spatial_offsets[n+1], out=0;
     if (end > sizeof(spatial_art) || pos > end) return false;
@@ -135,10 +139,47 @@ static bool raster(int icon, int angle, int size, int light)
     sprite->angle=angle; sprite->size=size; sprite->light=light;
     return true;
 }
+static bool shadow_raster(int icon, int width, int height)
+{
+    sp_sprite_t *sprite=&scene.sprites[icon];
+    if (sprite->shadow_width==width && sprite->shadow_height==height) return true;
+    if (width<1 || width>SHADOW_WIDTH || height<1 || height>SHADOW_HEIGHT) return false;
+    uint8_t *dst=shadow_pixels[icon];
+    for (int i=0;i<16;i++) {
+        dst[4*i]=dst[4*i+1]=dst[4*i+2]=(uint8_t)(i*17);
+        dst[4*i+3]=i ? 255 : 0;
+    }
+    int stride=(width+1)/2;
+    for (int i=0;i<stride*height;i++) dst[64+i]=0;
+    for (int y=0;y<height;y++) {
+        int dy=(2*y+1-height)*256/height;
+        for (int x=0;x<width;x++) {
+            int dx=(2*x+1-width)*256/width;
+            int radius=dx*dx+dy*dy;
+            if (radius>=65536) continue;
+            int shade=1+(65536-radius)*4/65536;
+            if (dy<0 && radius<52000) shade++;
+            uint8_t *pixel=&dst[64+y*stride+x/2];
+            if (x&1) *pixel|=(uint8_t)shade;
+            else *pixel|=(uint8_t)(shade<<4);
+        }
+    }
+    gm_plugin_lvgl_image_dsc_t descriptor={
+        .struct_size=sizeof(gm_plugin_lvgl_image_dsc_t),.width=(uint16_t)width,
+        .height=(uint16_t)height,.format=GM_PLUGIN_LVGL_IMAGE_INDEXED_4BIT,
+        .data=dst,.data_size=(uint32_t)(64+stride*height)};
+    if (sprite->shadow) {
+        if (scene.ui->image_set_source(sprite->shadow,&descriptor)!=GM_PLUGIN_OK) return false;
+    } else {
+        sprite->shadow=scene.ui->image_create(scene.root,&descriptor);
+        if (!sprite->shadow) return false;
+    }
+    sprite->shadow_width=width; sprite->shadow_height=height;
+    return true;
+}
 static void render(void)
 {
     if (scene.text_dirty) {
-        scene.ui->label_set_text(scene.title,titles[scene.language]);
         for (int i=0;i<SP_COUNT;i++)
             scene.ui->label_set_text(scene.sprites[i].caption,names[scene.language][i]);
         scene.text_dirty=false;
@@ -154,10 +195,10 @@ static void render(void)
         int x=sx(p.x), y=sy(p.y);
         scene.ui->obj_set_pos(sprite->image,x-size/2,y-size/2);
         scene.ui->obj_set_pos(sprite->caption,x-scale(60),y+size/2+scale(5));
-        color(sprite->caption,GM_PLUGIN_LVGL_STYLE_TEXT_COLOR,p.light==15 ? 0xff : 0xb6);
-        int w=scale(p.size*3/4), h=scale(p.size/9);
-        scene.ui->obj_set_size(sprite->shadow,w,h);
-        scene.ui->obj_set_pos(sprite->shadow,x-w/2,y+size/2+scale(29));
+        color(sprite->caption,GM_PLUGIN_LVGL_STYLE_TEXT_COLOR,(uint8_t)(p.light*17));
+        int w=scale(p.size*3/4), h=scale(p.size/6);
+        if (!shadow_raster(i,w,h)) { scene.image_error=true; return; }
+        scene.ui->obj_set_pos(sprite->shadow,x-w/2,y+size/2+scale(36));
     }
     int p=sp_progress(&scene.motion);
     if (scene.motion.direction) p=p>SP_SLIDE ? (p-SP_SLIDE)*SP_END/(SP_END-SP_SLIDE) : 0;
@@ -170,7 +211,7 @@ static void render(void)
         int rx=scale(sp_lerp(24,100-r*15,e)), ry=scale(sp_lerp(6,22-r*4,e));
         for (int k=0;k<RING_POINTS;k++) {
             scene.ring[r][k].x=sx(300)+rx*circle[k%24][0]/1024;
-            scene.ring[r][k].y=sy(290)+ry*circle[k%24][1]/1024;
+            scene.ring[r][k].y=sy(301)+ry*circle[k%24][1]/1024;
         }
         num(scene.pulse[r],GM_PLUGIN_LVGL_STYLE_LINE_OPA,(SP_END-t)*180/SP_END);
         scene.ui->line_set_points(scene.pulse[r],scene.ring[r],RING_POINTS);
@@ -204,7 +245,6 @@ static void stop(void *context)
     if (scene.root) scene.ui->obj_clean(scene.root);
     example_call_ui_stop(&call_ui);
     scene.root=NULL;
-    scene.title=NULL;
     scene.motion=(sp_motion_t){0};
     for (int i=0;i<SP_COUNT;i++) scene.sprites[i]=(sp_sprite_t){0};
 }
@@ -229,18 +269,6 @@ static gm_plugin_result_t start(void *context)
     scene.motion=(sp_motion_t){0}; scene.suspended=false; scene.image_error=false;
     scene.draw_ms=0;
     scene.locale_ms=0; scene.language=read_language(); scene.text_dirty=false;
-    /* Lightweight perspective floor replaces the desktop's full-screen PNG. */
-    for (int i=0;i<GRID_LINES;i++) {
-        if (i<8) {
-            scene.grid[i][0]=(gm_plugin_lvgl_point_t){sx(235+i*18),sy(215)};
-            scene.grid[i][1]=(gm_plugin_lvgl_point_t){sx(-120+i*120),sy(320)};
-        } else {
-            int y=221+(i-8)*(i-8)*6;
-            scene.grid[i][0]=(gm_plugin_lvgl_point_t){sx(12),sy(y)};
-            scene.grid[i][1]=(gm_plugin_lvgl_point_t){sx(588),sy(y)};
-        }
-        if (!line(scene.grid[i],2,0x24)) goto failed;
-    }
     for (int r=0;r<2;r++) {
         scene.pulse[r]=line(scene.ring[r],RING_POINTS,0x92);
         if (!scene.pulse[r]) goto failed;
@@ -248,21 +276,16 @@ static gm_plugin_result_t start(void *context)
     for (int i=0;i<SP_COUNT;i++) {
         sp_sprite_t *s=&scene.sprites[i];
         *s=(sp_sprite_t){.angle=-1000};
-        s->shadow=scene.ui->obj_create(scene.root);
-        if (!s->shadow) goto failed;
-        plain(s->shadow); num(s->shadow,GM_PLUGIN_LVGL_STYLE_RADIUS,100);
-        num(s->shadow,GM_PLUGIN_LVGL_STYLE_BG_OPA,255);
-        color(s->shadow,GM_PLUGIN_LVGL_STYLE_BG_COLOR,0x24);
+        if (!shadow_raster(i,scale(58),scale(13))) goto failed;
     }
     for (int i=0;i<SP_COUNT;i++) {
         sp_sprite_t *s=&scene.sprites[i];
-        if (!raster(i,0,scale(78),10)) goto failed;
+        /* Hidden icons need only a placeholder; render visible ones once. */
+        if (!raster(i,0,1,10)) goto failed;
         s->image=scene.ui->image_create(scene.root,&s->descriptor);
         s->caption=label(names[scene.language][i],0,0,120);
         if (!s->image || !s->caption) goto failed;
     }
-    scene.title=label(titles[scene.language],180,8,240);
-    if (!scene.title || !label("<",8,162,24) || !label(">",568,162,24)) goto failed;
     scene.started=true; scene.dirty=true;
     sp_start(&scene.motion,0); render();
     if (scene.image_error) goto failed;
