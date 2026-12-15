@@ -161,8 +161,14 @@ static uint8_t status_code(gm_plugin_result_t result)
 static void read_current_state(display_lab_t *self)
 {
     self->screen_on = self->host->display_control.screen_is_on();
-    if (!self->auto_brightness_blocked)
-        self->brightness = (uint8_t)self->host->display_control.brightness_get();
+    if (!self->auto_brightness_blocked) {
+        gm_plugin_display_brightness_t brightness = self->host->display_control.brightness_get();
+        /* A transient getter value (notably 0 after releasing automatic
+         * brightness) is not a level. Retain the last accepted/read value. */
+        if (brightness >= GM_PLUGIN_DISPLAY_BRIGHTNESS_LEVEL_1 &&
+            brightness <= GM_PLUGIN_DISPLAY_BRIGHTNESS_LEVEL_10)
+            self->brightness = (uint8_t)brightness;
+    }
     self->distance = (uint8_t)self->host->display_control.distance_get();
     self->height = (uint8_t)self->host->display_control.height_get();
     if (!self->preview_only) self->requested_screen_on = self->screen_on;
@@ -498,7 +504,13 @@ static gm_plugin_result_t on_start(void *context)
     self->restore_result = GM_PLUGIN_OK;
     self->last_operation = OP_QUERY;
     self->last_result = GM_PLUGIN_OK;
+    self->brightness = 0U;
     read_current_state(self);
+    if (self->brightness == 0U) {
+        /* Do not capture an invalid restore target or reuse a previous run. */
+        example_call_ui_stop(&s_call_ui);
+        return GM_PLUGIN_ESTATE;
+    }
     self->initial_screen_on = self->screen_on;
     self->initial_brightness = self->brightness;
     self->initial_height = self->height;

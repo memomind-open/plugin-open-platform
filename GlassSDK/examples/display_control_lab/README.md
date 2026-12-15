@@ -11,6 +11,13 @@ responsible for restoring every control changed by the plugin when it stops.
 While automatic brightness is blocked, the plugin reports the last fixed level
 accepted by `brightness_set()` instead of immediately replacing it with a
 possibly stale `brightness_get()` result.
+
+Version 5 also ignores out-of-range brightness getter values (including transient
+zero during restore), retaining the last valid reading or accepted set level.
+Restoration still uses the startup snapshot, not a hard-coded brightness of 6.
+If startup cannot obtain a valid brightness, it fails rather than recording an
+invalid restore target. Setter failures remain failures and do not change the
+reported value to the requested target.
 Restore runs incrementally from `on_loop`, performs at most one Host control
 call per iteration, and reports progress after each step. A failed automatic
 brightness release remains marked as blocked so a later cleanup path can retry.
