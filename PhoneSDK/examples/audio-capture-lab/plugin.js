@@ -50,6 +50,7 @@ const metrics = new StreamMetrics();
 const EVENT_LOG_LIMIT = 80;
 const pendingEvents = [];
 let runtimeState;
+let initialLifecyclePending = true;
 let phoneRenderingSuspended = false;
 let selectedMode = 'recording';
 let audioCapability;
@@ -173,7 +174,7 @@ function renderStreamMetrics() {
 }
 
 function syncPhoneRenderingState() {
-  const suspended = document.hidden || runtimeState === 'suspended'
+  const suspended = document.hidden || initialLifecyclePending || runtimeState === 'suspended'
     || runtimeState === 'stopped' || runtimeState === 'failed';
   if (suspended === phoneRenderingSuspended) return;
   phoneRenderingSuspended = suspended;
@@ -192,9 +193,26 @@ function syncPhoneRenderingState() {
 
 function handleRuntimeLifecycle({ state }) {
   if (state === runtimeState) return;
+  initialLifecyclePending = false;
   runtimeState = state;
   syncPhoneRenderingState();
   logEvent('runtime.lifecycle', { state });
+}
+
+async function syncInitialRuntimeLifecycle(ready) {
+  let lifecycle;
+  try {
+    await ready;
+    if (!initialLifecyclePending) return;
+    lifecycle = await gm.runtime.getLifecycleState();
+  } catch {
+    // Fall back to page visibility and future lifecycle events.
+  }
+  // A live event or page cleanup can supersede the initial request.
+  if (!initialLifecyclePending) return;
+  initialLifecyclePending = false;
+  runtimeState = lifecycle?.state;
+  syncPhoneRenderingState();
 }
 
 function currentElapsedMs() {
@@ -625,7 +643,9 @@ async function initialize() {
   renderRecordingMetrics();
   renderStreamMetrics();
   try {
-    await gm.ready();
+    const ready = gm.ready();
+    void syncInitialRuntimeLifecycle(ready);
+    await ready;
     const capabilities = await gm.runtime.getCapabilities();
     audioCapability = capabilities.audio;
     ui.capabilityJson.textContent = audioCapability ? asJson(audioCapability) : t('empty.noCapability');
@@ -674,6 +694,7 @@ const telemetryTimer = window.setInterval(() => {
 }, 500);
 
 function cleanup() {
+  initialLifecyclePending = false;
   offRuntimeLifecycle();
   document.removeEventListener('visibilitychange', syncPhoneRenderingState);
   window.clearInterval(telemetryTimer);

@@ -256,7 +256,21 @@ test('Audio Capture Lab cleans up on unload and accepts explicit stop actions', 
   assert.match(plugin, /event\.action === 'single'\) void stopActiveOperation\('glasses-button'\)/);
 });
 
-test('suspension pauses phone telemetry while streaming and glasses controls continue', async () => {
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
+async function createAudioCaptureLab({
+  hidden = true,
+  ready = Promise.resolve(),
+  lifecycle = Promise.resolve({ state: 'running' }),
+} = {}) {
   const plugin = await readFile(`${root}/examples/audio-capture-lab/plugin.js`, 'utf8');
   const elements = new Map();
   const createElement = () => ({
@@ -273,7 +287,7 @@ test('suspension pauses phone telemetry while streaming and glasses controls con
     return elements.get(id);
   };
   const document = Object.assign(new EventTarget(), {
-    hidden: true,
+    hidden,
     documentElement: createElement(),
     createElement,
     querySelector: element,
@@ -292,6 +306,8 @@ test('suspension pauses phone telemetry while streaming and glasses controls con
   let sync;
   let cleanup;
   let stopCalls = 0;
+  let readyFinished = false;
+  let lifecycleRequests = 0;
   const packets = [];
   const stream = new ReadableStream({ start(value) { controller = value; } });
   const session = {
@@ -311,15 +327,25 @@ test('suspension pauses phone telemetry while streaming and glasses controls con
     createRecordingPlayer: () => ({ stop() {} }),
     opusRecordingToOgg() {},
     createGMPlugin: () => ({
-      ready: async () => {},
+      async ready() {
+        await ready;
+        readyFinished = true;
+      },
       on(name, listener) {
         assert.equal(name, 'runtime.lifecycleChanged');
         onLifecycle = listener;
         return () => { onLifecycle = undefined; };
       },
-      runtime: { getCapabilities: async () => ({
-        audio: { transport: 'message-port', payload: 'binary-envelope-v1' },
-      }) },
+      runtime: {
+        getCapabilities: async () => ({
+          audio: { transport: 'message-port', payload: 'binary-envelope-v1' },
+        }),
+        getLifecycleState() {
+          assert.equal(readyFinished, true);
+          lifecycleRequests += 1;
+          return lifecycle;
+        },
+      },
       audio: { onCaptureState() {}, openCapture: async () => session },
       device: {
         getInfo: async () => ({ connected: true }),
@@ -341,13 +367,6 @@ test('suspension pauses phone telemetry while streaming and glasses controls con
   };
   runInNewContext(plugin.replace(/^import .*;\n/gm, ''), context);
   await new Promise(setImmediate);
-  const log = element('#event-log');
-  assert.equal(renderingSuspended(), 'true');
-  assert.equal(log.children.length, 0);
-  setHidden(false);
-  assert.equal(renderingSuspended(), undefined);
-  assert.ok(log.children.some((entry) => entry.children[1].textContent === 'runtime.ready'));
-  await runInNewContext('setMode("stream"); startCapture();', context);
   const addChunk = async (sequence, discontinuity = false) => {
     now += 1000;
     controller.enqueue({
@@ -357,26 +376,55 @@ test('suspension pauses phone telemetry while streaming and glasses controls con
     });
     await new Promise(setImmediate);
   };
+  return {
+    element,
+    setHidden,
+    renderingSuspended,
+    packets,
+    addChunk,
+    get stopCalls() { return stopCalls; },
+    get lifecycleRequests() { return lifecycleRequests; },
+    get listeningForLifecycle() { return Boolean(onLifecycle); },
+    advanceTime(milliseconds) { now += milliseconds; },
+    startStream: () => runInNewContext('setMode("stream"); startCapture();', context),
+    emitLifecycle: (state) => onLifecycle({ state }),
+    pressGlassesButton: () => onButton({ action: 'single' }),
+    poll: () => poll(),
+    sync: () => sync(),
+    cleanup: () => cleanup(),
+  };
+}
+
+test('suspension pauses phone telemetry while streaming and glasses controls continue', async () => {
+  const lab = await createAudioCaptureLab();
+  const { addChunk, element, emitLifecycle, renderingSuspended, setHidden } = lab;
+  const log = element('#event-log');
+  assert.equal(renderingSuspended(), 'true');
+  assert.equal(log.children.length, 0);
+  setHidden(false);
+  assert.equal(renderingSuspended(), undefined);
+  assert.ok(log.children.some((entry) => entry.children[1].textContent === 'runtime.ready'));
+  await lab.startStream();
   await addChunk(1);
   const eventCount = log.children.length;
   setHidden(true);
   assert.equal(renderingSuspended(), 'true');
   await addChunk(2, true);
-  poll();
-  sync();
+  lab.poll();
+  lab.sync();
   assert.equal(element('#metric-chunks').textContent, '1');
   assert.equal(log.children.length, eventCount);
-  assert.equal(packets.at(-1).getUint32(12), 2);
-  assert.equal(packets.at(-1).getUint32(16), 2);
-  assert.equal(stopCalls, 0);
+  assert.equal(lab.packets.at(-1).getUint32(12), 2);
+  assert.equal(lab.packets.at(-1).getUint32(16), 2);
+  assert.equal(lab.stopCalls, 0);
 
-  onLifecycle({ state: 'suspended' });
-  onLifecycle({ state: 'suspended' });
+  emitLifecycle('suspended');
+  emitLifecycle('suspended');
   setHidden(false);
   assert.equal(renderingSuspended(), 'true');
   assert.equal(element('#metric-chunks').textContent, '1');
   assert.equal(log.children.length, eventCount);
-  onLifecycle({ state: 'running' });
+  emitLifecycle('running');
   assert.equal(renderingSuspended(), undefined);
   assert.equal(element('#metric-chunks').textContent, '2');
   assert.equal(element('#metric-frames').textContent, '4');
@@ -385,19 +433,19 @@ test('suspension pauses phone telemetry while streaming and glasses controls con
   assert.equal(element('#metric-latency').textContent, '2 ms');
   assert.match(element('#last-chunk').textContent, /sequence=2/);
   assert.equal(log.children.length, eventCount + 2);
-  onLifecycle({ state: 'running' });
+  emitLifecycle('running');
   assert.equal(log.children.length, eventCount + 2);
 
-  onLifecycle({ state: 'suspended' });
+  emitLifecycle('suspended');
   assert.equal(renderingSuspended(), 'true');
   setHidden(true);
   await addChunk(3);
-  onButton({ action: 'single' });
+  lab.pressGlassesButton();
   await new Promise(setImmediate);
-  assert.equal(stopCalls, 1);
+  assert.equal(lab.stopCalls, 1);
   assert.equal(element('#metric-chunks').textContent, '2');
-  now += 60_000;
-  onLifecycle({ state: 'running' });
+  lab.advanceTime(60_000);
+  emitLifecycle('running');
   assert.equal(renderingSuspended(), 'true');
   assert.equal(element('#metric-chunks').textContent, '2');
   setHidden(false);
@@ -405,10 +453,103 @@ test('suspension pauses phone telemetry while streaming and glasses controls con
   assert.equal(element('#metric-chunks').textContent, '3');
   assert.equal(element('#metric-elapsed').textContent, '00:03');
   assert.ok(log.children.some((entry) => entry.children[1].textContent === 'capture.stop'));
-  cleanup();
-  assert.equal(onLifecycle, undefined);
+  lab.cleanup();
+  assert.equal(lab.listeningForLifecycle, false);
   setHidden(true);
   assert.equal(renderingSuspended(), undefined);
+});
+
+test('initial lifecycle snapshot holds visible phone telemetry until the suspended host resumes', async () => {
+  const ready = deferred();
+  const lifecycle = deferred();
+  const lab = await createAudioCaptureLab({ hidden: false, ready: ready.promise, lifecycle: lifecycle.promise });
+  const metric = lab.element('#metric-chunks');
+  const log = lab.element('#event-log');
+  assert.equal(lab.lifecycleRequests, 0);
+  ready.resolve();
+  await new Promise(setImmediate);
+  assert.equal(lab.lifecycleRequests, 1);
+  assert.equal(lab.element('#lab-state').dataset.state, 'ready');
+  assert.equal(lab.renderingSuspended(), 'true');
+
+  await lab.startStream();
+  await lab.addChunk(1);
+  lab.poll();
+  lab.sync();
+  assert.equal(metric.textContent, undefined);
+  assert.equal(log.children.length, 0);
+  assert.equal(lab.packets.at(-1).getUint32(12), 1);
+
+  lifecycle.resolve({ state: 'suspended' });
+  await new Promise(setImmediate);
+  assert.equal(lab.renderingSuspended(), 'true');
+  assert.equal(metric.textContent, undefined);
+  assert.equal(log.children.length, 0);
+
+  lab.emitLifecycle('running');
+  assert.equal(lab.renderingSuspended(), undefined);
+  assert.equal(metric.textContent, '1');
+  assert.ok(log.children.some((entry) => entry.children[1].textContent === 'runtime.ready'));
+  assert.ok(log.children.some((entry) => entry.children[1].textContent === 'stream.open'));
+  lab.cleanup();
+});
+
+test('live lifecycle events take precedence over an in-flight startup snapshot', async (t) => {
+  for (const [eventState, staleState, suspended] of [
+    ['running', 'suspended', undefined],
+    ['suspended', 'running', 'true'],
+  ]) {
+    await t.test(`${eventState} event ignores a stale ${staleState} snapshot`, async () => {
+      const lifecycle = deferred();
+      const lab = await createAudioCaptureLab({ hidden: false, lifecycle: lifecycle.promise });
+      assert.equal(lab.lifecycleRequests, 1);
+      lab.emitLifecycle(eventState);
+      assert.equal(lab.renderingSuspended(), suspended);
+      const log = lab.element('#event-log');
+      const eventCount = log.children.length;
+
+      lifecycle.resolve({ state: staleState });
+      await new Promise(setImmediate);
+      assert.equal(lab.renderingSuspended(), suspended);
+      assert.equal(log.children.length, eventCount);
+      lab.cleanup();
+    });
+  }
+});
+
+test('a failed lifecycle lookup falls back to visibility and live events', async () => {
+  const lifecycle = deferred();
+  const lab = await createAudioCaptureLab({ hidden: false, lifecycle: lifecycle.promise });
+  assert.equal(lab.lifecycleRequests, 1);
+  assert.equal(lab.renderingSuspended(), 'true');
+  lifecycle.reject(new Error('Lifecycle snapshot unavailable'));
+  await new Promise(setImmediate);
+  assert.equal(lab.renderingSuspended(), undefined);
+  assert.equal(lab.element('#lab-state').dataset.state, 'ready');
+  assert.ok(lab.element('#event-log').children.some((entry) => entry.children[1].textContent === 'runtime.ready'));
+  lab.setHidden(true);
+  assert.equal(lab.renderingSuspended(), 'true');
+  lab.setHidden(false);
+  assert.equal(lab.renderingSuspended(), undefined);
+  lab.emitLifecycle('suspended');
+  assert.equal(lab.renderingSuspended(), 'true');
+  lab.cleanup();
+});
+
+test('an initial lifecycle response arriving after unload has no effect', async () => {
+  const lifecycle = deferred();
+  const lab = await createAudioCaptureLab({ hidden: false, lifecycle: lifecycle.promise });
+  assert.equal(lab.lifecycleRequests, 1);
+  lab.cleanup();
+  assert.equal(lab.listeningForLifecycle, false);
+  const suspended = lab.renderingSuspended();
+  const log = lab.element('#event-log');
+  const eventCount = log.children.length;
+
+  lifecycle.resolve({ state: 'running' });
+  await new Promise(setImmediate);
+  assert.equal(lab.renderingSuspended(), suspended);
+  assert.equal(log.children.length, eventCount);
 });
 
 test('Audio Capture Lab exits the GMP on primary LONG and VERY_LONG actions', async () => {
