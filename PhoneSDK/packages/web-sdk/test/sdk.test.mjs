@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import test from 'node:test';
 
 import {
@@ -804,35 +805,143 @@ test('short recording rejects invalid progress observers before opening native c
   assert.equal(transport.requests.length, 0);
 });
 
+const interactiveCaptureOptions = {
+  profile: 'interactive', chunkDurationMs: 40, maxQueueMs: 200,
+  overflowStrategy: 'drop-oldest', pickupMode: 'unchanged', noiseReduction: true,
+  codec: 'opus', sampleRate: 16000, channels: 1, maxDurationMs: null,
+};
+
+async function openControlledCapture() {
+  const transport = new FakeTransport();
+  const abort = new AbortController();
+  const messages = [];
+  const port = {
+    closes: 0,
+    postMessage(data) { messages.push(JSON.parse(data)); },
+    close() { this.closes += 1; },
+  };
+  transport.send = async ({ method }) => {
+    if (method === 'audio.openCapture') {
+      return { sessionId: 'prefetch', resolvedOptions: interactiveCaptureOptions, streamPort: port };
+    }
+    if (method === 'audio.stopCapture') throw new GMPluginError('DISCONNECTED', 'Host disconnected');
+    throw new Error(`unexpected method ${method}`);
+  };
+  const capture = await createGMPlugin({ transport }).audio.openCapture({ signal: abort.signal });
+  const sendChunk = (sequence) => port.onmessage({ data: encodeTestAudioChunk({ sequence }) });
+  return { capture, reader: capture.stream.getReader(), abort, port, messages, sendChunk };
+}
+
+test('audio prefetch keeps four pulls in flight even with more reads pending', async () => {
+  const { reader, messages, sendChunk } = await openControlledCapture();
+  assert.deepEqual(messages, Array(4).fill({ type: 'pull' }));
+  const reads = Array.from({ length: 8 }, () => reader.read());
+  await new Promise(setImmediate);
+  assert.equal(messages.length, 4);
+  for (const start of [0, 4]) {
+    // The Host can deliver a whole packet before the next stream pull callback.
+    for (let sequence = start; sequence < start + 4; sequence += 1) {
+      sendChunk(sequence);
+      assert.equal(messages.length - (sequence + 1), 4);
+    }
+    const burst = await Promise.all(reads.slice(start, start + 4));
+    assert.deepEqual(burst.map(({ value }) => value.sequence), [start, start + 1, start + 2, start + 3]);
+  }
+  assert.deepEqual(messages, Array(12).fill({ type: 'pull' }));
+  await reader.cancel();
+});
+
+test('audio prefetch pauses at four buffered chunks and replaces only consumed chunks', async () => {
+  const { reader, messages, sendChunk } = await openControlledCapture();
+  for (let sequence = 0; sequence < 4; sequence += 1) {
+    sendChunk(sequence);
+    assert.equal(messages.length, 4);
+  }
+  await new Promise(setImmediate);
+  assert.equal(messages.length, 4);
+  assert.equal((await reader.read()).value.sequence, 0);
+  assert.equal(messages.length, 5);
+  assert.equal((await reader.read()).value.sequence, 1);
+  assert.equal(messages.length, 6);
+  sendChunk(4);
+  sendChunk(5);
+  await new Promise(setImmediate);
+  assert.deepEqual(messages, Array(6).fill({ type: 'pull' }));
+  await reader.cancel();
+});
+
+for (const termination of ['end', 'error', 'cancel', 'abort', 'pull failure', 'stop failure']) {
+  test(`audio prefetch stops and detaches listeners on ${termination}`, async () => {
+    const { capture, reader, abort, port, messages, sendChunk } = await openControlledCapture();
+    const receive = port.onmessage;
+    sendChunk(0);
+    const expected = Array(4).fill({ type: 'pull' });
+    if (termination === 'end') {
+      receive({ data: JSON.stringify({ type: 'end' }) });
+      assert.equal((await reader.read()).value.sequence, 0);
+      assert.equal((await reader.read()).done, true);
+    } else if (termination === 'error') {
+      receive({ data: JSON.stringify({ type: 'error', code: 'DISCONNECTED' }) });
+      await assert.rejects(reader.read(), { code: 'DISCONNECTED' });
+    } else if (termination === 'cancel') {
+      await reader.cancel('finished');
+      expected.push({ type: 'cancel', reason: 'finished' });
+      assert.equal((await reader.read()).done, true);
+    } else if (termination === 'abort') {
+      abort.abort();
+      expected.push({ type: 'cancel' });
+      await assert.rejects(reader.read(), { name: 'AbortError' });
+    } else if (termination === 'pull failure') {
+      port.postMessage = () => { throw new Error('Port disconnected'); };
+      assert.equal((await reader.read()).value.sequence, 0);
+      await assert.rejects(reader.closed, /Port disconnected/);
+    } else {
+      await assert.rejects(capture.stop(), { code: 'DISCONNECTED' });
+      assert.equal((await reader.read()).value.sequence, 0);
+      assert.equal((await reader.read()).done, true);
+    }
+    assert.equal(port.onmessage, null);
+    assert.equal(port.onmessageerror, null);
+    assert.equal(getEventListeners(abort.signal, 'abort').length, 0);
+    receive({ data: encodeTestAudioChunk({ sequence: 1 }) });
+    abort.abort();
+    await new Promise(setImmediate);
+    assert.equal(port.closes, 1);
+    assert.deepEqual(messages, expected);
+  });
+}
+
 test('SDK exposes real-time audio only as a backpressured transferable binary stream', async () => {
   const transport = new FakeTransport();
   let hostPort;
+  let sent = 0;
+  let stopped = false;
+  const endIfDrained = () => {
+    if (stopped && sent === 4) hostPort.postMessage(JSON.stringify({ type: 'end' }));
+  };
   transport.send = async function send(request) {
     this.requests.push(request);
     if (request.method === 'audio.openCapture') {
       const channel = new MessageChannel();
       hostPort = channel.port1;
       hostPort.onmessage = (event) => {
-        if (JSON.parse(event.data)?.type !== 'pull') return;
-        const buffer = encodeTestAudioChunk();
+        if (JSON.parse(event.data)?.type !== 'pull' || sent === 4) return;
+        const buffer = encodeTestAudioChunk({ sequence: sent++ });
         hostPort.postMessage(buffer, [buffer]);
+        endIfDrained();
       };
       return {
         sessionId: 'capture-stream-1',
-        resolvedOptions: {
-          profile: 'interactive', chunkDurationMs: 40, maxQueueMs: 200,
-          overflowStrategy: 'drop-oldest', pickupMode: 'unchanged', noiseReduction: true,
-          codec: 'opus', sampleRate: 16000, channels: 1, maxDurationMs: null,
-        },
+        resolvedOptions: interactiveCaptureOptions,
         streamPort: channel.port2,
       };
     }
     if (request.method === 'audio.stopCapture') {
-      hostPort.onmessage = null;
-      hostPort.postMessage(JSON.stringify({ type: 'end' }));
+      stopped = true;
+      endIfDrained();
       return {
-        sessionId: 'capture-stream-1', durationMs: 40, frameCount: 2, opusBytes: 5,
-        deliveredFrameCount: 2, droppedFrameCount: 0,
+        sessionId: 'capture-stream-1', durationMs: 160, frameCount: 8, opusBytes: 20,
+        deliveredFrameCount: 8, droppedFrameCount: 0,
       };
     }
     throw new Error(`unexpected method ${request.method}`);
@@ -844,6 +953,7 @@ test('SDK exposes real-time audio only as a backpressured transferable binary st
   const reader = capture.stream.getReader();
   const chunk = (await reader.read()).value;
 
+  assert.equal(chunk.sequence, 0);
   assert.deepEqual(chunk.data, Uint8Array.of(1, 2, 3, 4, 5));
   assert.deepEqual(chunk.frameLengths, [2, 3]);
   transport.emit({
@@ -853,7 +963,14 @@ test('SDK exposes real-time audio only as a backpressured transferable binary st
   });
   assert.deepEqual(states, ['capturing']);
   const result = await capture.stop();
-  assert.equal(result.deliveredFrameCount, 2);
+  assert.equal(result.deliveredFrameCount, 8);
+  for (let sequence = 1; sequence < 4; sequence += 1) {
+    const tail = await reader.read();
+    assert.equal(tail.done, false);
+    assert.equal(tail.value.sequence, sequence);
+    assert.deepEqual(tail.value.data, chunk.data);
+    assert.deepEqual(tail.value.frameLengths, chunk.frameLengths);
+  }
   assert.equal((await reader.read()).done, true);
   hostPort.close();
 });
@@ -873,11 +990,7 @@ test('SDK rejects a malformed native audio binary envelope', async () => {
     };
     return {
       sessionId: 'capture-invalid-1',
-      resolvedOptions: {
-        profile: 'interactive', chunkDurationMs: 40, maxQueueMs: 200,
-        overflowStrategy: 'drop-oldest', pickupMode: 'unchanged', noiseReduction: true,
-        codec: 'opus', sampleRate: 16000, channels: 1, maxDurationMs: null,
-      },
+      resolvedOptions: interactiveCaptureOptions,
       streamPort: channel.port2,
     };
   };

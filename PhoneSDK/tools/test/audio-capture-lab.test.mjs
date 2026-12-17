@@ -609,3 +609,50 @@ test('in-flight recording sends coalesce to the latest time without a retry time
   release(); await first; await new Promise(setImmediate);
   assert.deepEqual(sent, [1, 3]);
 });
+
+test('stream periodic device sync and zero-delay sync dispatch directly without background setTimeout', async () => {
+  const plugin = await readFile(`${root}/examples/audio-capture-lab/plugin.js`, 'utf8');
+  const consumeSource = plugin.slice(plugin.indexOf('async function consumeStream('),
+    plugin.indexOf('async function startCapture()'));
+  assert.doesNotMatch(consumeSource, /scheduleDeviceSync\(/);
+  assert.match(consumeSource, /void syncDeviceState\(\);/);
+
+  const scheduleSource = plugin.slice(plugin.indexOf('function scheduleDeviceSync('),
+    plugin.indexOf('async function syncDeviceState()'));
+  const timerSource = plugin.slice(plugin.indexOf('const telemetryTimer ='),
+    plugin.indexOf('function cleanup()'));
+
+  let poll;
+  let now = 1500;
+  let timeoutsScheduled = 0;
+  let clearedTimer = null;
+  const sends = [];
+  const context = {
+    currentCapture: {},
+    currentCaptureMode: 'stream',
+    deviceSyncTimer: 42,
+    lastDeviceMetricSync: 0,
+    performance: { now: () => now },
+    renderStreamMetrics() {},
+    syncDeviceState: () => sends.push(now),
+    window: {
+      clearTimeout(id) { clearedTimer = id; },
+      setTimeout() { timeoutsScheduled += 1; return 99; },
+      setInterval(callback, interval) { assert.equal(interval, 500); poll = callback; return 1; },
+    },
+  };
+  runInNewContext(`${scheduleSource}\n${timerSource}`, context);
+
+  poll();
+  assert.deepEqual(sends, [1500]);
+  assert.equal(timeoutsScheduled, 0);
+
+  now = 2600;
+  runInNewContext('scheduleDeviceSync(0)', context);
+  assert.equal(clearedTimer, 42);
+  assert.deepEqual(sends, [1500, 2600]);
+  assert.equal(timeoutsScheduled, 0);
+
+  runInNewContext('scheduleDeviceSync(40)', context);
+  assert.equal(timeoutsScheduled, 1);
+});
