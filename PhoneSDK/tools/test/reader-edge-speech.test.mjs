@@ -1,0 +1,281 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
+import { createEdgeSpeech, mapBoundaries } from '../../examples/novel-reader/reader-edge-speech.js';
+import { requestMessages, startSynthesis } from '../../examples/novel-reader/edge-direct.js';
+import { createNarrator } from '../../examples/novel-reader/reader-narration.js';
+import { validVoicePreference, voiceKey } from '../../examples/novel-reader/reader-voices.js';
+import { webcrypto } from 'node:crypto';
+import { EDGE_VOICES } from '../../examples/novel-reader/edge-voices.js';
+import { chooseVoice } from '../../examples/novel-reader/reader-voices.js';
+
+test('expanded catalog preserves identities/defaults and accepts all 44 roles',()=>{
+  const f=fixture();
+  const voices=f.adapter.env.speechSynthesis.getVoices();
+  assert.equal(voices.length,44);
+  assert.equal(new Set(voices.map(v=>v.name)).size,44);
+  assert.equal(voices.filter(v=>v.lang.startsWith('zh')).length,14);
+  assert.equal(voices.filter(v=>v.lang.startsWith('en')).length,30);
+  assert.equal(chooseVoice(voices,'','zh-CN').name,'zh-CN-XiaoxiaoNeural');
+  assert.equal(chooseVoice(voices,'','en-US').name,'en-US-AriaNeural');
+  const saved=JSON.stringify(['edge:en-US-GuyNeural','en-US-GuyNeural','en-US',false]);
+  assert.equal(chooseVoice(voices,saved,'zh-CN').name,'en-US-GuyNeural');
+  for(const voice of EDGE_VOICES) {
+    assert.ok(['Male','Female'].includes(voice.gender));
+    assert.ok(voice.name.startsWith(voice.lang+'-'));
+    assert.ok(requestMessages('Hello 你好',voice.name,'test')[1].includes(voice.name));
+    assert.equal(chooseVoice(voices,voiceKey({...voice,voiceURI:`edge:${voice.name}`,localService:false}),'en-US').name,voice.name);
+  }
+  f.adapter.dispose();
+});
+
+const settle = async () => { for(let i=0;i<20;i++) await Promise.resolve(); };
+function fixture({ delayedResume = false } = {}) {
+  const jobs=[], nodes=[], timers=new Map(); let id=0, context;
+  let finishResume;
+  class AudioContext {
+    constructor(){context=this;this.state='suspended';this.currentTime=0;}
+    resume(){
+      if(delayedResume && this.state !== 'running')return new Promise(resolve=>{
+        const previous=finishResume;
+        finishResume=()=>{previous?.();this.state='running';resolve();};
+      });
+      this.state='running';return Promise.resolve();
+    }
+    suspend(){this.state='suspended';return Promise.resolve();}
+    close(){this.closed=true;return Promise.resolve();}
+    decodeAudioData(){return Promise.resolve({duration:10});}
+    createBufferSource(){const node={connect(){},disconnect(){},start(){this.started=true;},stop(){this.stopped=true;}};nodes.push(node);return node;}
+  }
+  const adapter=createEdgeSpeech({AudioContext,setTimeout(fn){timers.set(++id,fn);return id;},clearTimeout(id){timers.delete(id);}}, options=>{
+    let resolve,reject;
+    const job={options,promise:new Promise((a,b)=>{resolve=a;reject=b;}),
+      resolve(boundaries=[]){resolve({blob:new Blob(['mp3']),boundaries});}, reject,
+      cancel(){this.cancelled=true;reject(new Error('cancelled'));}};
+    jobs.push(job);return job;
+  });
+  adapter.unlock();
+  const item=text=>({text,lang:'en-US',rate:1});
+  return {adapter,jobs,nodes,timers,item,finishResume:()=>finishResume?.(),get context(){return context;}};
+}
+test('voice and rate changes only submit book text to Edge during active playback', async () => {
+  const js = await readFile(new URL('../../examples/novel-reader/plugin.js', import.meta.url), 'utf8');
+  const f = fixture({ delayedResume: true });
+  const narrator = createNarrator(f.adapter.env);
+  const listeners = new Map(), offsets = [];
+  const context = {
+    narrator, speechAllowed: true, connected: true, bridgeReady: true, document: { hidden: false },
+    current: { readingMode: 'page' }, currentOffset: 20, narrationOffset: 42, autoStartSession: 0,
+    audioPromptDecision: 'declined', autoNarration: false, voicePreference: '', validVoicePreference,
+    element: id => ({ addEventListener: (type, fn) => listeners.set(id + ':' + type, fn) }),
+    renderVoices() {}, saveEngine() {},
+    startNarration(offset) {
+      offsets.push(offset);
+      narrator.start({ next: () => ({ text: 'private passage', offset, endOffset: offset + 15 }) }, offset);
+    },
+  };
+  runInNewContext([
+    js.slice(js.indexOf("element('#speech-stop').addEventListener"), js.indexOf('const syncNarrationState =')),
+    js.slice(js.indexOf("element('#speech-voice').addEventListener('change'"), js.indexOf('async function restoreVoice')),
+    js.slice(js.indexOf("element('#speech-rate').addEventListener('input'"), js.indexOf('function startNarration(')),
+  ].join('\n'), context);
+  const changeRate = value => {
+    listeners.get('#speech-rate:input')({ target: { value } });
+    listeners.get('#speech-rate:change')();
+  };
+  const changeVoice = name => listeners.get('#speech-voice:change')({
+    target: { value: voiceKey(f.adapter.env.speechSynthesis.getVoices().find(v => v.name === name)) },
+  });
+  const checkSilent = state => {
+    const before = f.jobs.length;
+    changeRate('1.5');
+    changeVoice('en-US-GuyNeural');
+    assert.equal(f.jobs.length, before, state + ' must not submit text for synthesis');
+    assert.equal(narrator.state, state);
+  };
+  checkSilent('idle'); // Not now
+  context.audioPromptDecision = 'enabled';
+  context.startNarration(20);
+  assert.equal(f.jobs[0].options.voice, 'en-US-GuyNeural');
+  assert.equal(f.jobs[0].options.rate, 1.5);
+  changeRate('1.25');
+  changeVoice('en-US-AriaNeural');
+  assert.deepEqual(offsets, [20, 42, 42]);
+  assert.equal(f.jobs[2].options.voice, 'en-US-AriaNeural');
+  assert.equal(f.jobs[2].options.rate, 1.25);
+  narrator.pause();
+  checkSilent('paused');
+  assert.ok(!f.jobs[2].cancelled);
+  listeners.get('#speech-stop:click')();
+  checkSilent('idle');
+  narrator.start({ next: () => null });
+  checkSilent('ended');
+  narrator.dispose();
+  f.adapter.dispose();
+});
+
+test('audio prepared before asynchronous gesture unlock waits instead of reporting blocked',async()=>{
+  const f=fixture({delayedResume:true});let error,started=0;
+  const item=f.item('hello');item.onerror=e=>{error=e;};item.onstart=()=>started++;
+  assert.equal(f.adapter.isUnlocked(),false);
+  f.adapter.env.speechSynthesis.speak(item);f.jobs[0].resolve();await settle();
+  assert.equal(error,undefined);assert.equal(started,0);assert.equal(f.nodes.length,0);
+  f.finishResume();await settle();
+  assert.equal(f.adapter.isUnlocked(),true);assert.equal(error,undefined);assert.equal(started,1);
+  f.adapter.dispose();
+});
+test('stop while waiting for audio unlock cannot start cancelled speech',async()=>{
+  const f=fixture({delayedResume:true});let started=0;
+  const item=f.item('hello');item.onstart=()=>started++;
+  f.adapter.env.speechSynthesis.speak(item);f.jobs[0].resolve();await settle();
+  f.adapter.env.speechSynthesis.cancel();f.finishResume();await settle();
+  assert.equal(started,0);assert.equal(f.nodes.length,0);f.adapter.dispose();
+});
+
+test('service word positions preserve repeated words, XML entities and UTF-16 offsets',()=>{
+  assert.deepEqual(mapBoundaries('hello hello & 😀中文',[
+    {time:0,text:'hello'},{time:1,text:'hello'},{time:2,text:'&amp;'},
+    {time:3,text:'😀'},{time:4,text:'中文'}]).map(x=>x.index),[0,6,12,14,16]);
+  assert.deepEqual(mapBoundaries('hello',[{time:1,text:'missing'}]),[]);
+});
+test('Edge prefetches one passage without playing or reporting its position early',async()=>{
+  const f=fixture(), events=[];
+  const a=f.item('one'),b=f.item('two');
+  a.onstart=()=>events.push('one');a.onend=()=>events.push('end');
+  b.onstart=()=>events.push('two');
+  f.adapter.env.speechSynthesis.speak(a);f.adapter.env.speechSynthesis.speak(b);
+  assert.equal(f.jobs.length,2);
+  f.jobs[1].resolve();await settle();assert.equal(f.nodes.length,0);
+  f.jobs[0].resolve();await settle();assert.deepEqual(events,['one']);
+  f.nodes[0].onended();assert.deepEqual(events,['one','end','two']);
+  f.adapter.dispose();assert.equal(f.timers.size,0);assert.ok(f.nodes[1].stopped);
+});
+test('stop cancels synthesis, stale results and playback; restart remains usable',async()=>{
+  const f=fixture();let starts=0;
+  const item=f.item('one');item.onstart=()=>starts++;
+  f.adapter.env.speechSynthesis.speak(item);f.adapter.env.speechSynthesis.cancel();
+  f.jobs[0].resolve();await settle();assert.equal(starts,0);assert.ok(f.jobs[0].cancelled);
+  f.adapter.env.speechSynthesis.speak(item);f.jobs[1].resolve();await settle();assert.equal(starts,1);
+  const stale=f.nodes[0].onended;f.adapter.env.speechSynthesis.cancel();stale();
+  assert.equal(f.timers.size,0);f.adapter.dispose();
+});
+test('network/permission failures surface and cancel both current and prefetched audio',async()=>{
+  const f=fixture();let error;
+  const a=f.item('one'),b=f.item('two');b.onerror=e=>error=e.error;
+  f.adapter.env.speechSynthesis.speak(a);f.jobs[0].resolve();await settle();
+  f.adapter.env.speechSynthesis.speak(b);f.jobs[1].reject(new Error('network denied'));
+  await settle();assert.match(error,/network denied/);assert.ok(f.nodes[0].stopped);
+  assert.equal(f.timers.size,0);f.adapter.dispose();
+});
+test('narrator uses Edge roles/rate, word tracking, prefetch and pause/resume',async()=>{
+  const f=fixture(),positions=[];
+  const narrator=createNarrator(f.adapter.env);
+  narrator.setVoice(voiceKey(f.adapter.env.speechSynthesis.getVoices()[3]));narrator.setRate(1.5);
+  let cursor=0;
+  const source={audioPriority:true,next:()=>cursor++?null:{text:'one two',offset:0,endOffset:7},
+    prepareNext:async()=>cursor<2?{text:'three',offset:7,endOffset:12}:null,
+    commitPrepared:async()=>{cursor=2;},progress:(chunk,index)=>positions.push([chunk.offset,index])};
+  narrator.start(source);assert.equal(f.jobs[0].options.voice,'en-US-GuyNeural');
+  assert.equal(f.jobs[0].options.rate,1.5);
+  f.jobs[0].resolve([{time:0,text:'one'},{time:1,text:'two'}]);await settle();
+  assert.equal(f.jobs.length,2);
+  f.context.currentTime=1.1;for(const [id,fn] of [...f.timers]) { /* only adapter tick, not watchdog */ if(fn.toString().includes('current !== entry')) { f.timers.delete(id);fn(); } }
+  assert.ok(positions.some(x=>x[1]===4));
+  narrator.pause();await settle();assert.equal(narrator.state,'paused');assert.ok(!f.jobs[1].cancelled);
+  assert.equal(f.context.state,'suspended');
+  narrator.resume();await settle();assert.equal(f.jobs.length,2);
+  assert.equal(f.context.state,'running');assert.equal(f.nodes.length,1);
+  assert.ok(!f.nodes[0].stopped);
+  narrator.stop();await settle();assert.equal(f.timers.size,0);f.adapter.dispose();
+});
+test('novel synthesis accepts long bounded passages, roles, rate and word timings',()=>{
+  const [config,ssml]=requestMessages('文'.repeat(1200),'zh-CN-YunxiNeural','id',0,1.5);
+  assert.match(config,/wordBoundaryEnabled.*true/);assert.match(ssml,/rate='\+50%'/);
+  assert.throws(()=>requestMessages('文'.repeat(1201),'zh-CN-YunxiNeural','id'),/1200/);
+  assert.throws(()=>requestMessages('text','bad','id'),/voice/);
+});
+
+test('restarting with new voice/rate cancels old audio and prefetch before replacement',async()=>{
+  const f=fixture(), narrator=createNarrator(f.adapter.env);
+  narrator.start({next:()=>({text:'one two',offset:0,endOffset:7}),
+    prepareNext:async()=>({text:'three',offset:7,endOffset:12}),commitPrepared:async()=>{}});
+  f.jobs[0].resolve();await settle();
+  assert.equal(f.jobs.length,2);
+  narrator.setVoice(voiceKey(f.adapter.env.speechSynthesis.getVoices()[3]));
+  narrator.setRate(1.6);
+  narrator.start({next:()=>({text:'two',offset:4,endOffset:7})},4);
+  assert.ok(f.nodes[0].stopped);assert.ok(f.jobs[1].cancelled);
+  assert.equal(f.jobs[2].options.text,'two');
+  assert.equal(f.jobs[2].options.voice,'en-US-GuyNeural');assert.equal(f.jobs[2].options.rate,1.6);
+  f.jobs[1].resolve();f.jobs[2].resolve();await settle();
+  assert.equal(f.nodes.length,2);
+  narrator.dispose();f.adapter.dispose();
+});
+
+test('pause while synthesizing retains audio; fast resume/pause stays paused',async()=>{
+  const f=fixture(), narrator=createNarrator(f.adapter.env);
+  narrator.start({next:()=>({text:'hello',offset:0,endOffset:5})});
+  narrator.pause();f.jobs[0].resolve();await settle();
+  assert.equal(f.nodes.length,0);assert.equal(f.jobs.length,1);
+  narrator.resume();narrator.pause();await settle();
+  assert.equal(f.context.state,'suspended');assert.equal(f.nodes.length,0);
+  narrator.resume();await settle();
+  assert.equal(f.nodes.length,1);assert.equal(f.jobs.length,1);
+  narrator.stop();f.adapter.dispose();
+});
+test('prefetch starts before first audio; loading tracks foreground wait and clears on stop',async()=>{
+  const f=fixture(), reports=[];
+  const narrator=createNarrator(f.adapter.env,r=>reports.push(r));
+  let committed=false;
+  narrator.start({audioPriority:true,next:()=>({text:'first',offset:0,endOffset:5}),
+    prepareNext:async()=>committed?null:{text:'next',offset:5,endOffset:9},
+    commitPrepared:async()=>{committed=true;}});
+  await settle();assert.equal(f.jobs.length,2);assert.equal(f.nodes.length,0);
+  assert.equal(reports.at(-1).loading,true);
+  narrator.refresh();assert.equal(reports.at(-1).loading,true);
+  f.jobs[0].options.log('OPEN');assert.equal(reports.at(-1).message,'Synthesizing speech…');
+  f.jobs[0].options.log('AUDIO');assert.equal(reports.at(-1).message,'Loading speech audio…');
+  f.jobs[0].resolve();await settle();assert.equal(reports.at(-1).loading,false);
+  const count=reports.length;f.jobs[1].options.log('AUDIO');assert.equal(reports.length,count);
+  f.nodes[0].onended();await settle();assert.equal(reports.at(-1).loading,true);
+  narrator.stop();assert.equal(reports.at(-1).loading,false);
+  const stopped=reports.length;f.jobs[1].options.log('AUDIO');f.jobs[1].resolve();await settle();
+  assert.equal(reports.length,stopped);assert.equal(f.nodes.length,1);f.adapter.dispose();
+});
+test('prefetched Edge passage hands off through narrator and follows the next book offset',async()=>{
+  const f=fixture(), positions=[];
+  const narrator=createNarrator(f.adapter.env);let committed=false;
+  narrator.start({audioPriority:true,next:()=>committed?null:{text:'first',offset:0,endOffset:5},
+    prepareNext:async()=>committed?null:{text:'second',offset:5,endOffset:11},
+    commitPrepared:async()=>{committed=true;},progress:(chunk,index)=>positions.push(chunk.offset+index)});
+  f.jobs[0].resolve([{time:0,text:'first'}]);await settle();
+  f.jobs[1].resolve([{time:0,text:'second'}]);await settle();
+  assert.equal(f.nodes.length,1);f.nodes[0].onended();await settle();
+  assert.equal(f.nodes.length,2);assert.ok(committed);assert.ok(positions.includes(5));
+  f.nodes[1].onended();await settle();assert.equal(narrator.state,'ended');
+  assert.ok(positions.includes(11));assert.equal(f.timers.size,0);f.adapter.dispose();
+});
+test('blocked or unavailable audio pauses narration instead of silently advancing',async()=>{
+  const f=fixture();const narrator=createNarrator(f.adapter.env);
+  narrator.start({next:()=>({text:'hello',offset:0,endOffset:5})});
+  f.context.state='suspended';f.jobs[0].resolve();await settle();
+  assert.equal(narrator.state,'paused');assert.equal(f.nodes.length,0);
+  f.adapter.unlock();narrator.resume();f.jobs[1].resolve();await settle();assert.equal(f.nodes.length,1);
+  narrator.dispose();f.adapter.dispose();
+  const unsupported=createEdgeSpeech({setTimeout,clearTimeout});
+  assert.throws(()=>unsupported.env.speechSynthesis.speak({text:'hello'}),/unavailable/);
+  unsupported.dispose();
+});
+test('transport returns bounded word metadata alongside MP3',async()=>{
+  let socket;const timers=new Map();let id=0;
+  class WS {constructor(){socket=this;}send(){}close(){}}
+  const job=startSynthesis({text:'hello',voice:'en-US-AriaNeural'},
+    {WebSocket:WS,crypto:webcrypto,Blob,setTimeout(fn){timers.set(++id,fn);return id;},clearTimeout(id){timers.delete(id);}});
+  socket.onopen();
+  socket.onmessage({data:'Path:audio.metadata\r\n\r\n'+JSON.stringify({Metadata:[{Type:'WordBoundary',Data:{Offset:10000000,text:{Text:'hello'}}}]})});
+  const header=new TextEncoder().encode('Path:audio\r\nContent-Type:audio/mpeg\r\n');
+  const bytes=new Uint8Array(3+header.length);new DataView(bytes.buffer).setUint16(0,header.length);bytes.set(header,2);bytes[bytes.length-1]=1;
+  socket.onmessage({data:bytes.buffer});socket.onmessage({data:'Path:turn.end\r\n\r\n'});
+  assert.deepEqual((await job.promise).boundaries,[{time:1,text:'hello'}]);assert.equal(timers.size,0);
+});

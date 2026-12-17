@@ -281,7 +281,7 @@ test('indexes a very long source line with bounded streaming carry-over', async 
     size: source.length,
   });
   assert.equal(index.textBytes, source.length);
-  assert.deepEqual(index.chapters, [{ title: 'Full Text', sourceOffset: 0, byteOffset: 0 }]);
+  assert.deepEqual(index.chapters, [{ title: 'Full Text', generatedTitle: true, sourceOffset: 0, byteOffset: 0 }]);
 });
 
 test('restores metadata by stable fileId and deletes file state together', async () => {
@@ -319,7 +319,7 @@ test('restores metadata by stable fileId and deletes file state together', async
   const [initial] = await firstRun.listBooks();
   assert.equal(initial.fileId, fileId);
   assert.equal(initial.sourceBytes, 32 * 1024 * 1024);
-  assert.equal(initial.readingMode, 'scroll');
+  assert.equal(initial.readingMode, 'page');
   assert.equal(initial.pageIntervalSeconds, 10);
   const chapters = Array.from({ length: 1200 }, (_, index) => ({
     title: `Chapter ${index} ${'title'.repeat(8)}`,
@@ -401,7 +401,7 @@ test('bookmark dialog exposes a persisted per-bookmark delete action', async () 
     readFile(new URL('../../examples/novel-reader/style.css', import.meta.url), 'utf8'),
   ]);
   assert.match(plugin, /database\.deleteBookmark\(book, bookmark\.offset\)/u);
-  assert.match(plugin, /deleteButton\.textContent = 'Delete'/u);
+  assert.match(plugin, /deleteButton\.textContent = t\('Delete'\)/u);
   assert.match(plugin, /renderDialogList\('bookmark'\)/u);
   assert.match(css, /\.bookmark-row\s*\{/u);
   assert.match(css, /\.bookmark-delete\s*\{/u);

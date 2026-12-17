@@ -16,12 +16,17 @@ static example_call_ui_t s_call_ui;
 #define COMMAND_CHAPTER 5U
 #define COMMAND_IMAGE_BEGIN 6U
 #define COMMAND_IMAGE_TILE 7U
+#define COMMAND_FOLLOW 8U
+#define COMMAND_PEEK_PAGE 9U
+#define COMMAND_HIGHLIGHT 10U /* gm.novel-reader 1.8: UTF-8 [start,end), see README. */
 
 #define EVENT_NEED_WINDOW 1U
 #define EVENT_PROGRESS 2U
 #define EVENT_ACTION 3U
 #define EVENT_NEED_IMAGE 4U
 #define EVENT_IMAGE_STATUS 5U
+#define EVENT_FOLLOW_READY 6U
+#define EVENT_PAGE_PREVIEW 7U
 
 #define CONTROL_PLAY 1U
 #define CONTROL_PAUSE 2U
@@ -36,6 +41,9 @@ static example_call_ui_t s_call_ui;
 #define ACTION_PREVIOUS_CHAPTER 1U
 #define ACTION_NEXT_CHAPTER 2U
 #define ACTION_BOOKMARK 3U
+#define ACTION_TOGGLE_NARRATION 4U
+#define CONTROL_NARRATION_STATE 11U
+#define CONTROL_DISPLAY_VISIBLE 12U
 
 #define FONT_DEFAULT 0U
 #define FONT_LARGE 1U
@@ -99,14 +107,19 @@ typedef struct {
     uint32_t image_id;
     uint32_t total_bytes;
     uint32_t session;
+    uint32_t highlight_start;
+    uint32_t highlight_end;
     uint32_t requested_offset;
     uint32_t resume_offset;
+    uint32_t follow_request;
     uint32_t scroll_fraction;
     uint32_t scroll_elapsed;
     uint32_t page_elapsed;
     uint32_t progress_elapsed;
     uint32_t image_restore_idle_ms;
     uint32_t notice_elapsed;
+    uint32_t locale_elapsed;
+    const char *notice_text;
     uint32_t exit_elapsed;
     int16_t viewport_width;
     int16_t viewport_height;
@@ -135,13 +148,36 @@ typedef struct {
     uint8_t image_ready;
     uint8_t displaying_image;
     uint8_t playing;
+    uint8_t narration_state; /* 0=off, 1=playing/preparing, 2=paused */
+    uint8_t display_hidden;
     uint8_t connected;
     uint8_t shown_percent;
     uint8_t exit_sources;
     uint8_t exit_seconds;
+    uint8_t chinese;
 } novel_reader_t;
 
 static novel_reader_t reader;
+
+static uint8_t read_chinese(novel_reader_t *self)
+{
+    char tag[GM_PLUGIN_LOCALE_TAG_MAX] = {0};
+    if ((self->host->capabilities & GM_PLUGIN_CAP_LOCALE) == 0U ||
+        self->host->locale_get == 0 || self->host->locale_get(tag) != GM_PLUGIN_OK)
+        return 0U;
+    return (tag[0] == 'z' || tag[0] == 'Z') &&
+        (tag[1] == 'h' || tag[1] == 'H') &&
+        (tag[2] == '\0' || tag[2] == '-' || tag[2] == '_');
+}
+
+static const char *notice_translation(novel_reader_t *self, const char *text)
+{
+    if (self->chinese == 0U) return text;
+    if (self->libc->strcmp(text, "Playing") == 0) return "正在阅读";
+    if (self->libc->strcmp(text, "Paused") == 0) return "已暂停";
+    if (self->libc->strcmp(text, "Bookmark Added") == 0) return "已添加书签";
+    return text;
+}
 
 static gm_plugin_lvgl_style_value_t number(int32_t value)
 {
@@ -244,6 +280,20 @@ static void send_progress(novel_reader_t *self)
     (void)self->host->bt_send(READER_EVENT_CHANNEL, data, sizeof(data));
 }
 
+static void send_follow_ready(novel_reader_t *self)
+{
+    uint8_t data[18];
+    if (self->follow_request == 0U || self->active == 0U) return;
+    data[0] = PROTOCOL_VERSION;
+    data[1] = EVENT_FOLLOW_READY;
+    write_u32(data + 2, self->session);
+    write_u32(data + 6, self->follow_request);
+    write_u32(data + 10, self->page_start[self->current_page]);
+    write_u32(data + 14, self->page_end[self->current_page]);
+    (void)self->host->bt_send(READER_EVENT_CHANNEL, data, sizeof(data));
+    self->follow_request = 0U;
+}
+
 static bool send_action(novel_reader_t *self, uint8_t action)
 {
     uint8_t data[11];
@@ -293,7 +343,7 @@ static bool parse_image_marker(const novel_reader_t *self, uint32_t cursor,
 static void send_need_image(novel_reader_t *self, uint32_t image_id)
 {
     uint8_t data[14];
-    if (self->connected == 0U || self->session == 0U ||
+    if (self->narration_state != 0U || self->connected == 0U || self->session == 0U ||
         self->waiting_image != 0U)
         return;
     data[0] = PROTOCOL_VERSION;
@@ -330,7 +380,7 @@ static gm_plugin_result_t draw_image_tile(novel_reader_t *self,
 {
     gm_plugin_framebuffer_surface_t surface;
     /* Consume and acknowledge valid tiles while yielding the display. */
-    if (s_call_ui.active) return GM_PLUGIN_OK;
+    if (s_call_ui.active || self->display_hidden != 0U) return GM_PLUGIN_OK;
     uint16_t next_y = y;
     uint16_t end_y = (uint16_t)(y + height);
     while (next_y < end_y) {
@@ -373,8 +423,14 @@ static gm_plugin_result_t draw_image_tile(novel_reader_t *self,
 
 static void show_notice(novel_reader_t *self, const char *text)
 {
-    if (self->notice_label == 0 || self->displaying_image != 0U) return;
-    self->ui->label_set_text(self->notice_label, text);
+    const bool playback_status = self->libc->strcmp(text, "Playing") == 0 ||
+                                 self->libc->strcmp(text, "Paused") == 0;
+    if (self->notice_label == 0) return;
+    if (self->display_hidden != 0U) {
+        if (!playback_status) return;
+    } else if (self->displaying_image != 0U) return;
+    self->notice_text = text; /* Callers pass static literals only. */
+    self->ui->label_set_text(self->notice_label, notice_translation(self, text));
     self->ui->obj_clear_flag(self->notice_label,
                              GM_PLUGIN_LVGL_FLAG_HIDDEN);
     self->notice_elapsed = NOTICE_DURATION_MS;
@@ -447,6 +503,57 @@ static void calculate_layout(novel_reader_t *self)
     set_page_font(self, 1);
 }
 
+static uint32_t character_offset(const char *text, uint32_t bytes)
+{
+    uint32_t count = 0U;
+    for (uint32_t i = 0U; i < bytes && text[i] != '\0'; ++i)
+        if (((uint8_t)text[i] & 0xC0U) != 0x80U) ++count;
+    return count;
+}
+
+static void highlight_page(novel_reader_t *self, uint8_t slot)
+{
+    uint32_t start, end;
+    if (self->page[slot] == 0 || self->ui->label_set_selection_start == 0 ||
+        self->ui->label_set_selection_end == 0) return;
+    /* Prompter-style focus: keep the spoken sentence bright, dim the rest. */
+    self->ui->style_set(self->page[slot], GM_PLUGIN_LVGL_STYLE_TEXT_COLOR,
+        color(self->highlight_start < self->highlight_end ? 0x30U : 0xFFU),
+        GM_PLUGIN_LVGL_SELECTOR_MAIN);
+    start = self->highlight_start > self->page_start[slot]
+        ? self->highlight_start : self->page_start[slot];
+    end = self->highlight_end < self->page_end[slot]
+        ? self->highlight_end : self->page_end[slot];
+    if (self->page_type[slot] != PAGE_TEXT || start >= end) {
+        self->ui->label_set_selection_start(self->page[slot], GM_PLUGIN_LVGL_TEXT_SELECTION_OFF);
+        self->ui->label_set_selection_end(self->page[slot], GM_PLUGIN_LVGL_TEXT_SELECTION_OFF);
+        return;
+    }
+    self->ui->label_set_selection_start(self->page[slot],
+        character_offset(self->page_text[slot], start - self->page_start[slot]));
+    self->ui->label_set_selection_end(self->page[slot],
+        character_offset(self->page_text[slot], end - self->page_start[slot]));
+}
+
+static void clear_highlight(novel_reader_t *self)
+{
+    self->highlight_start = self->highlight_end = 0U;
+    highlight_page(self, 0U);
+    highlight_page(self, 1U);
+}
+
+static bool handle_highlight(novel_reader_t *self, const uint8_t *data, uint32_t length)
+{
+    uint32_t start, end;
+    if (length != 14U || self->session == 0U || read_u32(data + 2) != self->session)
+        return false;
+    start = read_u32(data + 6); end = read_u32(data + 10);
+    if ((start != 0U || end != 0U) && (start >= end || end > self->total_bytes)) return false;
+    self->highlight_start = start; self->highlight_end = end;
+    highlight_page(self, 0U); highlight_page(self, 1U);
+    return true;
+}
+
 static bool build_page(novel_reader_t *self, uint8_t slot,
                        uint32_t start_offset)
 {
@@ -473,6 +580,7 @@ static bool build_page(novel_reader_t *self, uint8_t slot,
             self->page_line_offset[slot][0] = start_offset;
             self->page_lines[slot] = 1U;
             self->page_type[slot] = PAGE_IMAGE;
+            highlight_page(self, slot);
             self->page_image_id[slot] = image_id;
             self->ui->label_set_text(self->page[slot], "");
             self->ui->obj_add_flag(self->page[slot],
@@ -503,6 +611,7 @@ static bool build_page(novel_reader_t *self, uint8_t slot,
     self->page_type[slot] = PAGE_TEXT;
     self->page_image_id[slot] = 0U;
     self->ui->label_set_text(self->page[slot], self->page_text[slot]);
+    highlight_page(self, slot);
     self->ui->obj_set_size(self->page[slot], self->viewport_width,
                            self->page_height);
     self->ui->obj_clear_flag(self->page[slot], GM_PLUGIN_LVGL_FLAG_HIDDEN);
@@ -549,6 +658,7 @@ static void prepare_following_page(novel_reader_t *self)
     }
     self->next_ready = 0U;
     self->ui->obj_add_flag(self->page[next], GM_PLUGIN_LVGL_FLAG_HIDDEN);
+    if (self->waiting != 0U && self->requested_offset == offset) return;
     self->waiting = 0U;
     send_need_window(self, offset);
 }
@@ -633,6 +743,9 @@ static void previous_page(novel_reader_t *self)
 
 static void reset_private_data(novel_reader_t *self)
 {
+    clear_highlight(self);
+    self->narration_state = 0U;
+    self->follow_request = 0U;
     if (self->displaying_image != 0U && self->root != 0)
         self->ui->obj_invalidate(self->root);
     self->libc->memset(self->window, 0, sizeof(self->window));
@@ -687,7 +800,7 @@ static void show_exit(novel_reader_t *self)
                                 1000U);
     if (seconds == self->exit_seconds) return;
     self->exit_seconds = seconds;
-    self->libc->snprintf(text, sizeof(text), "EXIT IN %u",
+    self->libc->snprintf(text, sizeof(text), self->chinese ? "%u 秒后退出" : "EXIT IN %u",
                          (unsigned int)seconds);
     self->ui->label_set_text(self->exit_label, text);
     self->ui->obj_clear_flag(self->exit_label, GM_PLUGIN_LVGL_FLAG_HIDDEN);
@@ -770,11 +883,12 @@ static bool handle_window(novel_reader_t *self, const uint8_t *data,
         self->current_page = 0U;
         self->active = 1U;
         self->scroll_y = 0;
-        prepare_following_page(self);
         position_pages(self);
         activate_current_page(self);
         update_footer(self);
         send_progress(self);
+        send_follow_ready(self);
+        prepare_following_page(self);
         return true;
     }
     target = (uint8_t)(1U - self->current_page);
@@ -793,6 +907,38 @@ static bool handle_control(novel_reader_t *self, const uint8_t *data,
     command = data[6];
     value = read_u16(data + 7);
     switch (command) {
+    case CONTROL_DISPLAY_VISIBLE:
+        if (value > 1U) return false;
+        self->display_hidden = value == 0U ? 1U : 0U;
+        if (self->display_hidden != 0U) {
+            self->ui->obj_add_flag(self->viewport, GM_PLUGIN_LVGL_FLAG_HIDDEN);
+            self->ui->obj_add_flag(self->chapter_label, GM_PLUGIN_LVGL_FLAG_HIDDEN);
+            self->ui->obj_add_flag(self->footer, GM_PLUGIN_LVGL_FLAG_HIDDEN);
+            self->ui->obj_add_flag(self->notice_label, GM_PLUGIN_LVGL_FLAG_HIDDEN);
+        } else {
+            self->ui->obj_clear_flag(self->viewport, GM_PLUGIN_LVGL_FLAG_HIDDEN);
+            self->ui->obj_clear_flag(self->chapter_label, GM_PLUGIN_LVGL_FLAG_HIDDEN);
+            self->ui->obj_clear_flag(self->footer, GM_PLUGIN_LVGL_FLAG_HIDDEN);
+            if (self->active != 0U && self->page_type[self->current_page] == PAGE_IMAGE)
+                s_call_ui.redraw_pending = true;
+        }
+        self->ui->obj_invalidate(self->root);
+        return true;
+    case CONTROL_NARRATION_STATE:
+        if (value > 2U) return false;
+        if (value != 0U) {
+            self->waiting_image = 0U;
+            self->image_receiving = 0U;
+        } else if (self->narration_state != 0U && self->active != 0U &&
+                   self->page_type[self->current_page] == PAGE_IMAGE) {
+            /* A cancelled image must be requested afresh in ordinary reading. */
+            s_call_ui.redraw_pending = true;
+        }
+        self->narration_state = (uint8_t)value;
+        if (value == 0U) clear_highlight(self);
+        self->playing = 0U; /* Only speech positions may turn pages. */
+        if (value != 0U) show_notice(self, value == 1U ? "Playing" : "Paused");
+        return true; /* Not a position change: do not emit progress. */
     case CONTROL_PLAY:
         self->playing = 1U;
         show_notice(self, "Playing");
@@ -802,15 +948,17 @@ static bool handle_control(novel_reader_t *self, const uint8_t *data,
         show_notice(self, "Paused");
         break;
     case CONTROL_LINE_UP:
+        clear_highlight(self);
         self->page_elapsed = 0U;
         advance_pixels(self, (int16_t)-self->line_height);
         break;
     case CONTROL_LINE_DOWN:
+        clear_highlight(self);
         self->page_elapsed = 0U;
         advance_pixels(self, self->line_height);
         break;
-    case CONTROL_PAGE_UP: previous_page(self); break;
-    case CONTROL_PAGE_DOWN: advance_pixels(self, self->page_height); break;
+    case CONTROL_PAGE_UP: clear_highlight(self); previous_page(self); break;
+    case CONTROL_PAGE_DOWN: clear_highlight(self); advance_pixels(self, self->page_height); break;
     case CONTROL_SET_FONT:
     {
         uint32_t offset = visible_offset(self);
@@ -857,7 +1005,8 @@ static bool handle_chapter(novel_reader_t *self, const uint8_t *data,
     title_length = length - 6U;
     self->libc->memcpy(self->chapter_title, data + 6, title_length);
     self->chapter_title[title_length] = '\0';
-    self->ui->label_set_text(self->chapter_label, self->chapter_title);
+    self->ui->label_set_text(self->chapter_label, title_length != 0U
+        ? self->chapter_title : (self->chinese ? "全文" : "Full Text"));
     return true;
 }
 
@@ -869,6 +1018,7 @@ static bool handle_image_begin(novel_reader_t *self, const uint8_t *data,
     uint16_t height;
     uint16_t tile_count;
     if (length != 16U || read_u32(data + 2) != self->session ||
+        self->narration_state != 0U ||
         self->active == 0U ||
         self->page_type[self->current_page] != PAGE_IMAGE)
         return false;
@@ -940,6 +1090,73 @@ static bool handle_image_tile(novel_reader_t *self, const uint8_t *data,
     return true;
 }
 
+static bool handle_follow(novel_reader_t *self, const uint8_t *data,
+                          uint32_t length)
+{
+    uint32_t offset;
+    uint8_t slot;
+    bool ready = false;
+    if (length != 14U || self->session == 0U ||
+        read_u32(data + 2) != self->session || read_u32(data + 6) == 0U)
+        return false;
+    offset = read_u32(data + 10);
+    if (offset >= self->total_bytes) return false;
+    self->playing = 0U;
+    self->follow_request = read_u32(data + 6);
+    /* Keep the already laid-out page, even when prefetch has replaced its
+     * backing text window. Only an uncached seek needs another layout. */
+    slot = self->current_page;
+    if (self->active != 0U && self->page_start[slot] == offset) {
+        ready = true;
+    } else {
+        slot = (uint8_t)(1U - self->current_page);
+        ready = self->active != 0U && self->next_ready != 0U &&
+            self->page_start[slot] == offset;
+        if (!ready) ready = build_page(self, slot, offset);
+        if (ready) self->next_ready = 0U;
+    }
+    if (ready) {
+        self->active = 1U;
+        self->current_page = slot;
+        self->scroll_y = 0;
+        self->scroll_fraction = self->scroll_elapsed = self->page_elapsed = 0U;
+        position_pages(self);
+        activate_current_page(self);
+        update_footer(self);
+        send_progress(self);
+        /* Reply before pagination or a new window request competes for the
+         * Bluetooth queue. The phone can now start this page's speech. */
+        send_follow_ready(self);
+        if (self->next_ready == 0U) prepare_following_page(self);
+        return true;
+    }
+    /* READY is emitted only after the requested window is laid out. */
+    request_seek(self, offset);
+    return true;
+}
+
+/* Query only: never changes visible position or initiates a seek. A zero
+ * end offset means no prepared page; the phone uses normal FOLLOW instead. */
+static bool handle_peek_page(novel_reader_t *self, const uint8_t *data, uint32_t length)
+{
+    uint8_t reply[18];
+    uint8_t slot = (uint8_t)(1U - self->current_page);
+    uint32_t offset;
+    if (length != 14U || self->session == 0U ||
+        read_u32(data + 2) != self->session || read_u32(data + 6) == 0U)
+        return false;
+    offset = read_u32(data + 10);
+    if (offset >= self->total_bytes) return false;
+    reply[0] = PROTOCOL_VERSION; reply[1] = EVENT_PAGE_PREVIEW;
+    write_u32(reply + 2, self->session);
+    write_u32(reply + 6, read_u32(data + 6));
+    write_u32(reply + 10, offset);
+    write_u32(reply + 14, self->active != 0U && self->next_ready != 0U &&
+        self->page_start[slot] == offset ? self->page_end[slot] : 0U);
+    (void)self->host->bt_send(READER_EVENT_CHANNEL, reply, sizeof(reply));
+    return true;
+}
+
 static bool receive_message(novel_reader_t *self, const uint8_t *data,
                             uint32_t length)
 {
@@ -951,6 +1168,9 @@ static bool receive_message(novel_reader_t *self, const uint8_t *data,
     case COMMAND_CHAPTER: return handle_chapter(self, data, length);
     case COMMAND_IMAGE_BEGIN: return handle_image_begin(self, data, length);
     case COMMAND_IMAGE_TILE: return handle_image_tile(self, data, length);
+    case COMMAND_FOLLOW: return handle_follow(self, data, length);
+    case COMMAND_PEEK_PAGE: return handle_peek_page(self, data, length);
+    case COMMAND_HIGHLIGHT: return handle_highlight(self, data, length);
     case COMMAND_CLOSE:
         if (length != 6U || read_u32(data + 2) != self->session) return false;
         reset_private_data(self);
@@ -1028,6 +1248,14 @@ static gm_plugin_result_t create_ui(novel_reader_t *self)
                         color(0xC0U), GM_PLUGIN_LVGL_SELECTOR_MAIN);
     self->ui->label_set_long_mode(self->page[0], GM_PLUGIN_LVGL_LABEL_WRAP);
     self->ui->label_set_long_mode(self->page[1], GM_PLUGIN_LVGL_LABEL_WRAP);
+    for (uint8_t slot = 0U; slot < 2U; ++slot) {
+        self->ui->style_set(self->page[slot], GM_PLUGIN_LVGL_STYLE_BG_COLOR,
+                            color(0x00U), GM_PLUGIN_LVGL_SELECTOR_SELECTED);
+        self->ui->style_set(self->page[slot], GM_PLUGIN_LVGL_STYLE_BG_OPA,
+                            number(0), GM_PLUGIN_LVGL_SELECTOR_SELECTED);
+        self->ui->style_set(self->page[slot], GM_PLUGIN_LVGL_STYLE_TEXT_COLOR,
+                            color(0xFFU), GM_PLUGIN_LVGL_SELECTOR_SELECTED);
+    }
     self->ui->style_set(self->page[0], GM_PLUGIN_LVGL_STYLE_TEXT_COLOR,
                         color(0xFFU), GM_PLUGIN_LVGL_SELECTOR_MAIN);
     self->ui->style_set(self->page[1], GM_PLUGIN_LVGL_STYLE_TEXT_COLOR,
@@ -1078,6 +1306,10 @@ static gm_plugin_result_t on_start(void *opaque)
     gm_plugin_result_t call_result = example_call_ui_start(&s_call_ui);
     if (call_result != GM_PLUGIN_OK) return call_result;
     novel_reader_t *self = opaque;
+    self->display_hidden = 0U;
+    self->chinese = read_chinese(self);
+    self->locale_elapsed = 0U;
+    self->notice_text = 0;
     self->font_mode = FONT_DEFAULT;
     self->speed = DEFAULT_SPEED;
     self->reading_mode = MODE_SCROLL;
@@ -1092,7 +1324,22 @@ static gm_plugin_result_t on_start(void *opaque)
 static void on_loop(void *opaque, uint32_t elapsed_ms)
 {
     novel_reader_t *self = opaque;
-    if (!s_call_ui.active && s_call_ui.redraw_pending) {
+    self->locale_elapsed += elapsed_ms > 1000U ? 1000U : elapsed_ms;
+    if (self->locale_elapsed >= 1000U) {
+        uint8_t chinese = read_chinese(self);
+        self->locale_elapsed = 0U;
+        if (chinese != self->chinese) {
+            self->chinese = chinese;
+            self->exit_seconds = 0xffU;
+            if (self->notice_elapsed != 0U && self->notice_text != 0)
+                self->ui->label_set_text(self->notice_label,
+                    notice_translation(self, self->notice_text));
+            if (self->session != 0U && self->chapter_title[0] == '\0')
+                self->ui->label_set_text(self->chapter_label, chinese ? "全文" : "Full Text");
+        }
+    }
+    if (!s_call_ui.active && !self->display_hidden && self->narration_state == 0U &&
+        s_call_ui.redraw_pending) {
         /* Finish acknowledging any in-flight transfer, then request the
          * current image again. Retry if the existing BT queue is busy. */
         if (!self->active || !self->connected ||
@@ -1177,6 +1424,10 @@ static bool handle_button(novel_reader_t *self,
     gm_plugin_button_action_t action = event->data.button.action;
     if (button == GM_PLUGIN_BUTTON_PRIMARY) {
         if (action == GM_PLUGIN_BUTTON_ACTION_SINGLE) {
+            if (self->narration_state != 0U) {
+                send_action(self, ACTION_TOGGLE_NARRATION);
+                return true; /* Phone acknowledges with NARRATION_STATE. */
+            }
             self->playing = self->playing == 0U ? 1U : 0U;
             show_notice(self, self->playing != 0U ? "Playing" : "Paused");
             update_footer(self);
@@ -1193,6 +1444,7 @@ static bool handle_button(novel_reader_t *self,
         return true;
     }
     if (action != GM_PLUGIN_BUTTON_ACTION_TRIGGER) return false;
+    clear_highlight(self);
     self->page_elapsed = 0U;
     switch (button) {
     case GM_PLUGIN_BUTTON_UP:

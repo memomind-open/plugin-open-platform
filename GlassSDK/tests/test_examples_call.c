@@ -9,6 +9,14 @@
 
 static unsigned t_locks, t_sends, t_subscriptions, t_unsubscriptions;
 static gm_plugin_result_t t_send_result = GM_PLUGIN_OK;
+#ifdef TEST_READER
+static uint8_t t_follow_ack[18];
+static unsigned t_follow_acks;
+static unsigned t_layout_calls, t_layout_at_ack, t_window_requests, t_windows_at_ack;
+static uint8_t t_preview_ack[18];
+static unsigned t_narration_toggles, t_image_requests;
+static unsigned t_child_hides, t_child_shows;
+#endif
 #ifdef TEST_WEB
 static uint8_t t_last_status[20];
 /* The fixture tests frame handling; compression itself is a Host service. */
@@ -34,9 +42,19 @@ static void t_pos(gm_plugin_lvgl_obj_t *o, gm_plugin_lvgl_coord_t x, gm_plugin_l
 static void t_align(gm_plugin_lvgl_obj_t *o, gm_plugin_lvgl_align_t a, gm_plugin_lvgl_coord_t x, gm_plugin_lvgl_coord_t y)
 { (void)o; (void)a; (void)x; (void)y; }
 static void t_add(gm_plugin_lvgl_obj_t *o, gm_plugin_lvgl_flag_t f)
-{ if (o == t_root_get() && (f & GM_PLUGIN_LVGL_FLAG_HIDDEN)) t_hidden = true; }
+{
+    if (o == t_root_get() && (f & GM_PLUGIN_LVGL_FLAG_HIDDEN)) t_hidden = true;
+#ifdef TEST_READER
+    if (o != t_root_get() && (f & GM_PLUGIN_LVGL_FLAG_HIDDEN)) ++t_child_hides;
+#endif
+}
 static void t_clear(gm_plugin_lvgl_obj_t *o, gm_plugin_lvgl_flag_t f)
-{ if (o == t_root_get() && (f & GM_PLUGIN_LVGL_FLAG_HIDDEN)) t_hidden = false; }
+{
+    if (o == t_root_get() && (f & GM_PLUGIN_LVGL_FLAG_HIDDEN)) t_hidden = false;
+#ifdef TEST_READER
+    if (o != t_root_get() && (f & GM_PLUGIN_LVGL_FLAG_HIDDEN)) ++t_child_shows;
+#endif
+}
 static void t_text(gm_plugin_lvgl_obj_t *o, const char *v) { (void)o; (void)v; }
 static void t_mode(gm_plugin_lvgl_obj_t *o, gm_plugin_lvgl_label_mode_t v) { (void)o; (void)v; }
 static void t_range(gm_plugin_lvgl_obj_t *o, int16_t a, int16_t b)
@@ -54,7 +72,12 @@ static void t_measure(gm_plugin_lvgl_point_t *size, const char *s,
 { (void)s; (void)f; (void)ls; (void)line; (void)w; (void)flags; size->x=80; size->y=20; }
 static uint32_t t_next_line(const char *s, const gm_plugin_lvgl_font_t *f,
     gm_plugin_lvgl_coord_t ls, gm_plugin_lvgl_coord_t w, gm_plugin_lvgl_coord_t *used, gm_plugin_lvgl_text_flag_t flags)
-{ (void)f; (void)ls; (void)w; (void)flags; if (used) *used=80; return strlen(s); }
+{
+#ifdef TEST_READER
+    ++t_layout_calls;
+#endif
+    (void)f; (void)ls; (void)w; (void)flags; if (used) *used=80; return strlen(s);
+}
 static gm_plugin_lvgl_obj_t *t_image(gm_plugin_lvgl_obj_t *p, const gm_plugin_lvgl_image_dsc_t *s)
 { (void)s; return t_create(p); }
 static gm_plugin_result_t t_source(gm_plugin_lvgl_obj_t *o, const gm_plugin_lvgl_image_dsc_t *s)
@@ -119,6 +142,25 @@ static gm_plugin_result_t t_unlock(const gm_plugin_rect_t *r, bool p)
 { (void)r; (void)p; assert(!t_active || t_old_firmware); return GM_PLUGIN_OK; }
 static gm_plugin_result_t t_send(gm_plugin_bt_channel_t c, const void *d, uint32_t n)
 {
+#ifdef TEST_READER
+    if (c == READER_EVENT_CHANNEL && n == 11U &&
+        ((const uint8_t *)d)[1] == EVENT_ACTION &&
+        ((const uint8_t *)d)[6] == ACTION_TOGGLE_NARRATION)
+        ++t_narration_toggles;
+    if (c == READER_EVENT_CHANNEL && n == sizeof(t_preview_ack) &&
+        ((const uint8_t *)d)[1] == EVENT_PAGE_PREVIEW)
+        memcpy(t_preview_ack, d, n);
+    if (c == READER_EVENT_CHANNEL && n == sizeof(t_follow_ack) &&
+        ((const uint8_t *)d)[1] == EVENT_FOLLOW_READY) {
+        memcpy(t_follow_ack, d, n); ++t_follow_acks;
+        t_layout_at_ack = t_layout_calls;
+        t_windows_at_ack = t_window_requests;
+    }
+    if (c == READER_EVENT_CHANNEL && n >= 2 && ((const uint8_t *)d)[1] == EVENT_NEED_WINDOW)
+        ++t_window_requests;
+    if (c == READER_EVENT_CHANNEL && n == 14 && ((const uint8_t *)d)[1] == EVENT_NEED_IMAGE)
+        ++t_image_requests;
+#endif
     (void)c; (void)d; (void)n;
 #ifdef TEST_WEB
     if (c == WEB_BRIDGE_CHANNEL_FRAME_STATUS && n == sizeof(t_last_status))
@@ -131,7 +173,9 @@ static void t_log(const char *s, ...) { (void)s; }
 static void t_exit(void) { assert(!"unexpected exit"); }
 static gm_plugin_result_t t_imu_enable(gm_plugin_imu_modes_t m) { (void)m; return GM_PLUGIN_OK; }
 static gm_plugin_result_t t_imu_read(gm_plugin_imu_sample_t *s) { memset(s,0,sizeof(*s)); return GM_PLUGIN_OK; }
-static gm_plugin_result_t t_locale(char *s) { strcpy(s,"en"); return GM_PLUGIN_OK; }
+static const char *t_language = "en";
+static gm_plugin_result_t t_locale_result = GM_PLUGIN_OK;
+static gm_plugin_result_t t_locale(char *s) { strcpy(s,t_language); return t_locale_result; }
 static bool t_screen(void) { return true; }
 static gm_plugin_result_t t_bool(bool v) { (void)v; return GM_PLUGIN_OK; }
 static gm_plugin_display_brightness_t t_brightness(void) { return 2; }
@@ -229,6 +273,149 @@ int main(void)
 #endif
 #ifdef TEST_READER
     assert(reader.waiting_image && t_sends>before+1);
+    /* Follow only acknowledges laid-out text, not receipt of a seek. */
+    reset_private_data(&reader);
+    reader.session=7; reader.total_bytes=1000; reader.connected=1;
+    calculate_layout(&reader);
+    uint8_t follow[14]={1,COMMAND_FOLLOW};
+    write_u32(follow+2,7); write_u32(follow+6,42); write_u32(follow+10,100);
+    assert(!receive_message(&reader,follow,13));
+    write_u32(follow+2,8); assert(!receive_message(&reader,follow,14));
+    write_u32(follow+2,7);
+    reader.playing=1;
+    assert(receive_message(&reader,follow,14));
+    assert(!reader.playing && reader.waiting && reader.requested_offset==100);
+    assert(t_follow_acks==0);
+    uint8_t window[31]={1,COMMAND_WINDOW};
+    write_u32(window+2,7); write_u32(window+6,99); window[10]=1;
+    memcpy(window+11,"abcdefghijklmnopqrst",20);
+    assert(!receive_message(&reader,window,sizeof(window)));
+    assert(t_follow_acks==0);
+    write_u32(window+6,100);
+    assert(receive_message(&reader,window,sizeof(window)));
+    assert(t_follow_acks==1 && read_u32(t_follow_ack+6)==42);
+    assert(read_u32(t_follow_ack+10)==100 && read_u32(t_follow_ack+14)==120);
+    assert(!reader.playing && visible_offset(&reader)==100);
+    write_u32(follow+6,43); write_u32(follow+10,104);
+    assert(receive_message(&reader,follow,14));
+    assert(t_follow_acks==2 && read_u32(t_follow_ack+10)==104);
+    assert(visible_offset(&reader)==104 && !reader.playing);
+    reader.reading_mode=MODE_PAGE; reader.page_interval_seconds=4;
+    plugin.on_loop(plugin.context,60000); /* Narration must outlast the auto-turn timer. */
+    assert(visible_offset(&reader)==104);
+    write_u32(follow+10,1000); assert(!receive_message(&reader,follow,14));
+    /* A prefetched page survives replacement of the text window. Turning to
+     * it performs no layout/transfer before READY; refill is lower priority. */
+    reader.active=1; reader.current_page=0; reader.next_ready=1;
+    reader.page_start[0]=100; reader.page_end[0]=120;
+    reader.page_start[1]=120; reader.page_end[1]=140;
+    reader.page_line_offset[1][0]=120; reader.page_lines[1]=1;
+    reader.page_type[0]=reader.page_type[1]=PAGE_TEXT;
+    strcpy(reader.page_text[1],"prefetched page");
+    reader.window_offset=500; reader.window_length=0; reader.waiting=0;
+    unsigned layouts=t_layout_calls, requests=t_window_requests;
+    uint8_t peek[14]={1,COMMAND_PEEK_PAGE};
+    write_u32(peek+2,7); write_u32(peek+6,50); write_u32(peek+10,120);
+    assert(!receive_message(&reader,peek,13));
+    write_u32(peek+2,8); assert(!receive_message(&reader,peek,14)); write_u32(peek+2,7);
+    assert(receive_message(&reader,peek,14));
+    assert(read_u32(t_preview_ack+6)==50 && read_u32(t_preview_ack+10)==120 && read_u32(t_preview_ack+14)==140);
+    assert(reader.current_page==0 && reader.next_ready==1);
+    assert(t_layout_calls==layouts && t_window_requests==requests);
+    write_u32(peek+10,121); assert(receive_message(&reader,peek,14));
+    assert(read_u32(t_preview_ack+14)==0 && reader.current_page==0);
+    write_u32(follow+10,120);
+    assert(receive_message(&reader,follow,14));
+    assert(reader.current_page==1 && visible_offset(&reader)==120);
+    assert(strcmp(reader.page_text[1],"prefetched page")==0);
+    assert(read_u32(t_follow_ack+10)==120 && read_u32(t_follow_ack+14)==140);
+    assert(t_layout_at_ack==layouts && t_windows_at_ack==requests);
+    assert(t_window_requests==requests+1 && reader.requested_offset==140);
+    /* Retrying the same page neither relayouts it nor duplicates prefetch. */
+    assert(receive_message(&reader,follow,14));
+    assert(t_layout_calls==layouts && t_window_requests==requests+1);
+    assert(visible_offset(&reader)==120 && !reader.playing);
+    /* Speech mode never enables timed page turns; clicks request the phone
+     * to pause/resume, including while already paused. */
+    uint8_t narration[9]={1,COMMAND_CONTROL};
+    write_u32(narration+2,7); narration[6]=CONTROL_NARRATION_STATE;
+    write_u16(narration+7,1);
+    assert(receive_message(&reader,narration,sizeof(narration)));
+    assert(reader.narration_state==1 && !reader.playing);
+    gm_plugin_event_t click={0}; click.type=GM_PLUGIN_EVENT_BUTTON;
+    click.data.button.button=GM_PLUGIN_BUTTON_PRIMARY;
+    click.data.button.action=GM_PLUGIN_BUTTON_ACTION_SINGLE;
+    assert(handle_button(&reader,&click));
+    assert(t_narration_toggles==1 && !reader.playing);
+    write_u16(narration+7,2); assert(receive_message(&reader,narration,9));
+    assert(handle_button(&reader,&click));
+    assert(t_narration_toggles==2 && !reader.playing);
+    write_u16(narration+7,3); assert(!receive_message(&reader,narration,9));
+    write_u16(narration+7,0); assert(receive_message(&reader,narration,9));
+    assert(handle_button(&reader,&click)); assert(reader.playing);
+    assert(t_narration_toggles==2);
+    reader.narration_state=2;
+    narration[6]=CONTROL_DISPLAY_VISIBLE;write_u16(narration+7,0);
+    unsigned hides=t_child_hides, shows=t_child_shows, locks=t_locks;
+    uint32_t position=visible_offset(&reader);
+    assert(receive_message(&reader,narration,9));
+    assert(reader.display_hidden && reader.narration_state==2);
+    assert(t_child_hides==hides+4 && !t_hidden);
+    assert(draw_image_tile(&reader,t_pixels,0,1,300,true)==GM_PLUGIN_OK);
+    assert(t_locks==locks); /* Late image tiles cannot repaint the hidden novel. */
+    show_notice(&reader,"Bookmark Added"); assert(t_child_shows==shows);
+    show_notice(&reader,"Paused");
+    assert(t_child_shows==shows+1 && reader.notice_elapsed==NOTICE_DURATION_MS);
+    assert(reader.display_hidden && strcmp(reader.notice_text,"Paused")==0);
+    show_notice(&reader,"Playing");
+    assert(t_child_shows==shows+2 && reader.display_hidden);
+    shows=t_child_shows;
+    write_u16(narration+7,1);assert(receive_message(&reader,narration,9));
+    assert(!reader.display_hidden && t_child_shows==shows+3);
+    assert(reader.narration_state==2 && visible_offset(&reader)==position);
+    write_u16(narration+7,2);assert(!receive_message(&reader,narration,9));
+    /* Suppress requests and stale transfers until narration is stopped. */
+    reader.page_type[reader.current_page]=PAGE_IMAGE;
+    reader.page_image_id[reader.current_page]=7;
+    reader.image_receiving=1;
+    unsigned images=t_image_requests;
+    narration[6]=CONTROL_NARRATION_STATE;
+    write_u16(narration+7,1);assert(receive_message(&reader,narration,9));
+    assert(!reader.image_receiving && !reader.waiting_image);
+    activate_current_page(&reader);
+    uint8_t begin[16]={1,COMMAND_IMAGE_BEGIN};
+    write_u32(begin+2,7);write_u32(begin+6,7);
+    write_u16(begin+10,reader.display_width);write_u16(begin+12,reader.display_height);
+    write_u16(begin+14,15);
+    assert(!receive_message(&reader,begin,sizeof(begin)));
+    write_u16(narration+7,2);assert(receive_message(&reader,narration,9));
+    activate_current_page(&reader);
+    s_call_ui.redraw_pending=true;
+    plugin.on_loop(plugin.context,1);
+    assert(t_image_requests==images && !reader.waiting_image);
+    s_call_ui.redraw_pending=false;
+    write_u16(narration+7,0);assert(receive_message(&reader,narration,9));
+    plugin.on_loop(plugin.context,1);
+    assert(t_image_requests==images+1 && reader.waiting_image);
+    assert(receive_message(&reader,begin,sizeof(begin)) && reader.image_receiving);
+    reset_private_data(&reader); assert(reader.follow_request==0 && reader.narration_state==0);
+    /* UI locale is optional, case-insensitive and independently read on glasses. */
+    t_language="ZH_hant"; assert(read_chinese(&reader)==1);
+    t_language="zh-CN"; plugin.on_loop(plugin.context,1000);
+    assert(reader.chinese==1);
+    assert(strcmp(notice_translation(&reader,"Playing"),"正在阅读")==0);
+    assert(strcmp(notice_translation(&reader,"Paused"),"已暂停")==0);
+    assert(strcmp(notice_translation(&reader,"Bookmark Added"),"已添加书签")==0);
+    t_language="en-US"; plugin.on_loop(plugin.context,1000);
+    assert(reader.chinese==0);
+    assert(strcmp(notice_translation(&reader,"Playing"),"Playing")==0);
+    t_language="zho"; assert(read_chinese(&reader)==0);
+    t_language="zh"; t_locale_result=GM_PLUGIN_ESTATE; assert(read_chinese(&reader)==0);
+    t_locale_result=GM_PLUGIN_OK;
+    host.capabilities &= ~GM_PLUGIN_CAP_LOCALE; assert(read_chinese(&reader)==0);
+    host.capabilities |= GM_PLUGIN_CAP_LOCALE;
+    host.locale_get=NULL; assert(read_chinese(&reader)==0);
+    host.locale_get=t_locale; t_language="en";
 #endif
 #ifdef TEST_WEB
     /* A complete call can occur between tiles: never present only the tail. */

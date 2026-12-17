@@ -1,3 +1,4 @@
+import { GUIDES, guideFiles, guideStream } from './reader-guides.js';
 const STORAGE_KEY_PREFIX = 'novel-reader.book.v3.';
 const CHAPTER_KEY_PREFIX = 'novel-reader.chapters.v1.';
 const CHAPTER_PAGE_BYTES = 48 * 1024;
@@ -5,11 +6,12 @@ const FILE_TICKET_RETRY_DELAYS_MS = [100, 300];
 const encoder = new TextEncoder();
 
 export class ReaderStorage {
-  constructor(gm) {
+  constructor(gm, { includeGuides = false } = {}) {
     if (!gm?.files || !gm?.storage) {
       throw new TypeError('ReaderStorage requires files and storage APIs');
     }
     this.gm = gm;
+    this.includeGuides = includeGuides;
     this.filesById = new Map();
   }
 
@@ -20,7 +22,8 @@ export class ReaderStorage {
 
   async reloadFiles() {
     const result = await this.gm.files.list();
-    const files = Array.isArray(result?.files) ? result.files : [];
+    let files = Array.isArray(result?.files) ? result.files : [];
+    if (this.includeGuides && !files.some(isBookFile)) files = guideFiles();
     this.filesById = new Map(
       files.filter(isBookFile).map((file) => [file.fileId, normalizeFile(file)]),
     );
@@ -40,7 +43,7 @@ export class ReaderStorage {
 
   async pickBook() {
     const result = await this.gm.files.pick({
-      extensions: ['txt', 'epub'],
+      extensions: ['txt', 'epub', 'pdf'],
       allowMultiple: false,
     });
     const file = result?.files?.[0];
@@ -64,6 +67,7 @@ export class ReaderStorage {
 
   async getBook(fileId) {
     let file = this.filesById.get(fileId);
+    if (!file && this.includeGuides) file = guideFiles().find(guide => guide.fileId === fileId);
     if (!file) {
       const result = await this.gm.files.stat(fileId);
       file = normalizeFile(result?.file);
@@ -113,17 +117,23 @@ export class ReaderStorage {
     });
   }
 
+  isBuiltInGuide(fileId) {
+    return this.includeGuides && GUIDES.some(guide => guide.fileId === fileId);
+  }
+
   async deleteBook(fileId) {
     requireFileId(fileId);
+    if (this.isBuiltInGuide(fileId)) return false;
     const metadata = await this.getMetadata(fileId, false);
     const result = await this.gm.files.delete(fileId);
+    if (result?.deleted !== true) return false;
     await this.gm.storage.remove(storageKey(fileId));
     await Promise.all(Array.from(
       { length: metadata?.chapterIndexPageCount ?? 0 },
       (_, index) => this.gm.storage.remove(chapterKey(fileId, index)),
     ));
     this.filesById.delete(fileId);
-    return result?.deleted === true;
+    return true;
   }
 
   async deleteBookmark(metadata, offset) {
@@ -145,6 +155,8 @@ export class ReaderStorage {
 
   async openRead(fileId, options) {
     requireFileId(fileId);
+    const guide = this.includeGuides && GUIDES.find(guide => guide.fileId === fileId);
+    if (guide) return guideStream(guide, options);
     for (let attempt = 0; ; attempt += 1) {
       try {
         return await this.gm.files.openRead(fileId, options);
@@ -181,7 +193,7 @@ export function createDefaultMetadata(file) {
     bookmarks: [],
     fontMode: 0,
     speed: 16,
-    readingMode: 'scroll',
+    readingMode: 'page',
     pageIntervalSeconds: 10,
     speedProfileVersion: 2,
     playing: true,
@@ -218,12 +230,13 @@ function normalizeFile(file) {
 
 function isBookFile(file) {
   const extension = String(file?.extension ?? '').replace(/^\./u, '').toLowerCase();
-  return extension === 'txt' || extension === 'epub' ||
-    (!extension && /\.(?:txt|epub)$/iu.test(file?.name ?? ''));
+  return extension === 'txt' || extension === 'epub' || extension === 'pdf' ||
+    (!extension && /\.(?:txt|epub|pdf)$/iu.test(file?.name ?? ''));
 }
 
 function fileFormat(file) {
   const extension = String(file?.extension ?? '').replace(/^\./u, '').toLowerCase();
+  if (extension === 'pdf' || /\.pdf$/iu.test(file?.name ?? '')) return 'pdf';
   return extension === 'epub' || /\.epub$/iu.test(file?.name ?? '') ? 'epub' : 'txt';
 }
 
@@ -274,7 +287,7 @@ function requireFileId(value) {
 }
 
 function safeTitle(filename) {
-  const title = String(filename ?? '').replace(/\.(?:txt|epub)$/iu, '').trim();
+  const title = String(filename ?? '').replace(/\.(?:txt|epub|pdf)$/iu, '').trim();
   return title || 'Untitled Novel';
 }
 

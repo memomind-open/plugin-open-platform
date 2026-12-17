@@ -1,4 +1,88 @@
-# Novel Reader
+# Smart Reader
+
+Version 23 suppresses EPUB image requests and cancels partial image reception
+while narration is playing or paused. Stopping narration on an illustration
+requests a fresh frame. Normal reading still displays illustrations.
+
+Version 22 updates the display name to Smart Reader. The plugin ID, protocol
+and reading controls are unchanged.
+
+Version 21 increases spoken/unspoken contrast: the current sentence stays at
+0xFF, while other novel text uses 0x30 gray (previously 0x60). Clearing narration
+selection restores normal brightness. Protocol and phone compatibility are unchanged.
+
+Version 20 changes the glasses focus style to bright spoken text on a transparent
+selection background, with other novel text dimmed to 0x60 gray. Clearing the
+highlight restores normal 0xFF text. Phone protocol 1.8 and all range/position
+messages remain unchanged; existing phone 0.4.35 or later can use this GMP.
+
+Version 19 adds sentence highlighting for phone 0.4.35, protocol 1.8. On channel
+0x4E52, HIGHLIGHT command 10 is exactly 14 bytes: wire version 1, command 10,
+session u32, inclusive start UTF-8 book-byte offset u32, exclusive end offset u32,
+all integers big-endian. Start/end zero clears selection; otherwise start < end
+<= total book bytes. Missing/wrong sessions, invalid ranges and lengths are
+rejected without changing state. Transport success is not a display ACK; this
+message has no separate application reply and never blocks audio.
+
+The selection intersects both retained text pages and converts UTF-8 byte ranges
+to LVGL character positions, preserving CJK and supplementary Unicode characters.
+Newly laid-out pages reapply the latest range, including a sentence crossing a
+page boundary. Since version 20 selected text stays bright without a background;
+other novel text is dimmed while a highlight range is active.
+images are not selected. Pause retains selection. Stop, new book/session,
+disconnect, manual navigation and teardown clear it. FOLLOW itself retains the
+range for automatic audio tracking. Selection APIs are optional at runtime:
+Hosts without them keep ordinary text reading. Core Host/Bridge ABI is unchanged.
+
+Version 17 adds speech controls and content visibility for phone 0.4.15, protocol
+1.7. Existing wire version and Host ABI are unchanged. CONTROL (command 3,
+9 bytes: version, command, session u32, control u8, value u16; big-endian)
+adds control 11 NARRATION_STATE: 0 off, 1 playing/preparing, 2 paused. It keeps
+timed scrolling/turning stopped. While nonzero, a primary single-click emits
+ACTION (event 3, existing 11-byte layout) with action 4 TOGGLE_NARRATION rather
+than changing progress. The phone toggles speech and acknowledges with control
+11; failed/disconnected sends must not imply successful playback. Session reset
+clears narration mode. Outside narration, the original button behavior remains.
+
+Control 12 DISPLAY_VISIBLE takes 0 hidden or 1 visible. It hides plugin-owned
+novel objects and suppresses direct image writes while retaining protocol ACKs,
+layout and audio-follow positions. Revealing an image requests a fresh frame.
+It does not hide the Host root or power off the screen. Exit-hold feedback remains
+usable. Bad values, lengths and sessions are rejected; visibility does not change
+narration or reading position. Update both packages together for these controls.
+
+Version 16 adds a non-mutating next-page query for phone 0.4.10 (protocol 1.6).
+PEEK_PAGE command 9 on 0x4E52 uses the same 14-byte layout as FOLLOW.
+PAGE_PREVIEW event 7 on 0x4E53 uses the same 18-byte layout as FOLLOW_READY,
+with the requested offset and the prepared next page's end offset. An end of
+zero means unavailable. Session, nonzero request ID, length, and offset are
+validated. It neither changes the visible page nor initiates a window transfer.
+The phone may queue one page of speech ahead; current-page speech completion
+sends FOLLOW in parallel with starting queued speech. Audio may lead the display.
+The firmware Host ABI and existing commands are unchanged.
+
+Version 14 includes English and Simplified Chinese UI in the same GMP. It reads
+the optional Host `locale_get` when starting and every second: `zh`, `zh-*`,
+and `zh_*` (case-insensitive) select Chinese; all other, missing or failed
+locales use English. Play/pause, bookmark confirmation, exit countdown and the
+generated "Full Text" heading follow the glasses system language. Book text
+and author-supplied chapter names are unchanged. The phone independently
+follows its WebView system language. No new ABI or firmware requirement.
+An empty CHAPTER payload title requests the localized "Full Text" heading.
+
+Version 13 adds protocol 1.5 follow-along for phone reader 0.4.5. Existing
+commands remain compatible; the firmware Host ABI is unchanged.
+
+On channel 0x4E52, FOLLOW (command 8) is 14 bytes: wire version 1, command,
+session u32, nonzero request ID u32, UTF-8 offset u32 (all integers big-endian).
+It pauses automatic scrolling, reuses cached text when possible, and otherwise
+requests a normal text window at that offset.
+After layout, FOLLOW_READY (event 6 on 0x4E53) is 18 bytes: wire version 1,
+event, session u32, request ID u32, visible page start u32, page end u32.
+This confirms the exact rendered page range, not a physical display scanout
+timestamp. The first page and non-prefetched fallback wait for this reply;
+phone 0.4.10 can start a prequeued page while FOLLOW is in flight. Timeouts stop
+speech and require explicit retry. There is no per-word highlighting.
 
 This glasses plugin receives bounded UTF-8 windows from the paired Web plugin,
 wraps them with the firmware font, and performs continuous vertical scrolling
@@ -46,6 +130,14 @@ page-turn interval before automatic reading continues. Up/Page Up returns to
 the previous page; Down/Page Down advances past the illustration.
 
 Build from the GlassSDK root:
+
+Version 15 reduces narration page-turn work: FOLLOW reuses the current or
+prefetched page (including when its original text window has been replaced),
+and sends READY before preparing/requesting the following page. Repeated
+requests do not duplicate an in-flight text-window prefetch. Protocol 1.5 and
+the Host ABI are unchanged; use with phone package 0.4.9 or later. The phone
+still waits for the current page's speech to finish before requesting a turn.
+Bluetooth round-trip and system TTS startup latency remain device-dependent.
 
 ```sh
 python3 build.py build --example novel_reader

@@ -14,6 +14,8 @@ export const readerControl = Object.freeze({
   setSpeed: 8,
   setMode: 9,
   setPageInterval: 10,
+  narrationState: 11,
+  displayVisible: 12,
 });
 
 export const readerMode = Object.freeze({
@@ -25,6 +27,7 @@ export const readerAction = Object.freeze({
   previousChapter: 1,
   nextChapter: 2,
   bookmark: 3,
+  toggleNarration: 4,
 });
 
 export function encodeOpen({
@@ -120,12 +123,32 @@ export function encodeImageTile({ session, imageId, tileIndex, y, height, stride
   return data;
 }
 
+export function encodeFollow(session, requestId, offset, preview = false) {
+  const data = new Uint8Array(14);
+  const view = new DataView(data.buffer);
+  data[0] = PROTOCOL_VERSION; data[1] = preview ? 9 : 8;
+  view.setUint32(2, session); view.setUint32(6, requestId); view.setUint32(10, offset);
+  return data;
+}
+
 export function encodeClose(session) {
   const data = new Uint8Array(6);
   const view = new DataView(data.buffer);
   data[0] = PROTOCOL_VERSION;
   data[1] = 4;
   view.setUint32(2, session);
+  return data;
+}
+
+// Command 10: UTF-8 book byte offsets; zero/zero clears both page selections.
+export function encodeHighlight(session, range) {
+  const start = range?.start ?? 0, end = range?.end ?? 0;
+  if (![session,start,end].every(Number.isInteger) || session < 1 || session > 0xffffffff ||
+      start < 0 || end < 0 || end > 0xffffffff || ((start || end) && start >= end))
+    throw new RangeError('Invalid narration highlight');
+  const data = new Uint8Array(14), view = new DataView(data.buffer);
+  data[0] = PROTOCOL_VERSION; data[1] = 10;
+  view.setUint32(2,session); view.setUint32(6,start); view.setUint32(10,end);
   return data;
 }
 
@@ -136,6 +159,10 @@ export function decodeReaderEvent(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const event = bytes[1];
   const session = view.getUint32(2);
+  if ((event === 6 || event === 7) && bytes.length === 18) {
+    return { type: event === 7 ? 'pagePreview' : 'followReady', session, requestId: view.getUint32(6),
+      offset: view.getUint32(10), endOffset: view.getUint32(14) };
+  }
   if (event === 1 && bytes.length === 12) {
     return { type: 'needWindow', session, offset: view.getUint32(6), maxBytes: view.getUint16(10) };
   }
