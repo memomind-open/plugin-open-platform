@@ -892,8 +892,11 @@ async function collectRecording(stream, limits, onProgress) {
 }
 
 function createAudioCaptureStream(port, sessionId, signal) {
+  // One 160 ms glasses packet can arrive as four 40 ms interactive chunks.
+  const PREFETCH_WINDOW = 4;
+  const pullMessage = JSON.stringify({ type: 'pull' });
   let controller;
-  let pullPending = false;
+  let inFlightPulls = 0;
   let finished = false;
   const closePort = () => {
     port.onmessage = null;
@@ -911,16 +914,30 @@ function createAudioCaptureStream(port, sessionId, signal) {
       controller.error(reason);
     }
   };
+  const refillPulls = () => {
+    while (!finished && controller) {
+      // Reserve one free queue slot for each chunk already requested from the Host.
+      const target = Math.min(PREFETCH_WINDOW, Math.max(0, Math.floor(controller.desiredSize ?? 0)));
+      if (inFlightPulls >= target) return;
+      inFlightPulls += 1;
+      try {
+        port.postMessage(pullMessage);
+      } catch (error) {
+        fail(error, false);
+      }
+    }
+  };
   const stream = new ReadableStream({
     start(value) {
       controller = value;
       port.onmessage = (event) => {
         if (finished) return;
-        pullPending = false;
         const payload = event.data;
         if (payload instanceof ArrayBuffer) {
+          inFlightPulls = Math.max(0, inFlightPulls - 1);
           try {
             controller.enqueue(decodeAudioChunk(payload, sessionId));
+            refillPulls();
           } catch (error) {
             fail(error);
           }
@@ -933,26 +950,21 @@ function createAudioCaptureStream(port, sessionId, signal) {
           closePort();
           controller.close();
         } else if (message?.type === 'error') {
-          finished = true;
-          signal?.removeEventListener('abort', abort);
-          closePort();
-          controller.error(new GMPluginError(
+          fail(new GMPluginError(
             typeof message.code === 'string' ? message.code : 'INTERNAL_ERROR',
             typeof message.message === 'string' ? message.message : 'Host audio capture failed',
-          ));
+          ), false);
         } else {
           fail(new GMPluginError('INTERNAL_ERROR', 'Host returned an invalid audio stream message'));
         }
       };
       port.onmessageerror = () => fail(new GMPluginError('INTERNAL_ERROR', 'Host audio stream failed'));
+      if (signal?.aborted) return abort();
+      signal?.addEventListener('abort', abort, { once: true });
       port.start?.();
-      if (signal?.aborted) fail(signal.reason ?? new DOMException('Aborted', 'AbortError'));
-      else signal?.addEventListener('abort', abort, { once: true });
     },
     pull() {
-      if (finished || pullPending) return;
-      pullPending = true;
-      port.postMessage(JSON.stringify({ type: 'pull' }));
+      refillPulls();
     },
     cancel(reason) {
       if (finished) return;
@@ -964,7 +976,7 @@ function createAudioCaptureStream(port, sessionId, signal) {
         closePort();
       }
     },
-  }, { highWaterMark: 0 });
+  }, { highWaterMark: PREFETCH_WINDOW });
 
   function abort() {
     fail(signal.reason ?? new DOMException('Aborted', 'AbortError'));

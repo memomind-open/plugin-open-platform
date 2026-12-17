@@ -250,6 +250,11 @@ function syncRecordingSecond() {
 
 function scheduleDeviceSync(delay = 40) {
   window.clearTimeout(deviceSyncTimer);
+  deviceSyncTimer = 0;
+  if (delay <= 0) {
+    void syncDeviceState();
+    return;
+  }
   deviceSyncTimer = window.setTimeout(() => void syncDeviceState(), delay);
 }
 
@@ -376,7 +381,7 @@ async function consumeStream(session, generation) {
       }
       if (now - lastDeviceMetricSync >= 1000) {
         lastDeviceMetricSync = now;
-        scheduleDeviceSync(0);
+        void syncDeviceState();
       }
       if (chunk.discontinuity && !phoneRenderingSuspended) {
         logEvent('stream.drop', { sequence: chunk.sequence, droppedFrameCount: chunk.droppedFrameCount });
@@ -688,7 +693,7 @@ const telemetryTimer = window.setInterval(() => {
     renderStreamMetrics();
     if (performance.now() - lastDeviceMetricSync >= 1000) {
       lastDeviceMetricSync = performance.now();
-      scheduleDeviceSync(0);
+      void syncDeviceState();
     }
   }
 }, 500);
