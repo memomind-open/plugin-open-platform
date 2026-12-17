@@ -5,7 +5,7 @@ import {
   trimWindowEnd,
 } from './reader-core.js';
 
-export const NOVEL_INDEX_VERSION = 1;
+export const NOVEL_INDEX_VERSION = 2;
 const ENCODING_SAMPLE_BYTES = 64 * 1024;
 const SOURCE_WINDOW_BYTES = 48 * 1024;
 const MAX_PENDING_SOURCE_BYTES = 1024 * 1024;
@@ -187,7 +187,7 @@ async function scanNovel(storage, file, encoding, onProgress) {
   }
   if (!sawText || logicalOffset === 0) throw new Error('TXT file has no readable text');
   if (chapters.length === 0 || chapters[0].byteOffset > 0) {
-    chapters.unshift({ title: 'Full Text', sourceOffset: 0, byteOffset: 0 });
+    chapters.unshift({ title: 'Full Text', generatedTitle: true, sourceOffset: 0, byteOffset: 0 });
   }
   return {
     indexVersion: NOVEL_INDEX_VERSION,

@@ -1,10 +1,12 @@
 {
   "id": "com.memomind.example.novel-reader",
-  "name": "Novel Reader",
-  "version": "0.4.2",
+  "name": "Smart Reader",
+  "version": "0.4.43",
   "entry": "index.html",
   "bridgeVersion": "2.0",
   "permissions": [
+    { "name": "network", "required": false, "reason": "Optional Edge TTS online narration" },
+    { "name": "audio.playback", "required": true },
     {
       "name": "device.events",
       "required": true,
@@ -45,7 +47,7 @@
     "protocols": [
       {
         "id": "gm.novel-reader",
-        "minVersion": "1.4"
+        "minVersion": "1.8"
       }
     ]
   },

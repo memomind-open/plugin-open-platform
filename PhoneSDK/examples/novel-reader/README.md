@@ -1,8 +1,122 @@
 > Custom paired plugin: use the matching device plugin for this example and declare and grant device.messaging channel permissions before communicating. Package admission and controlled messaging are available again. Do not arbitrarily pair this example with the default Web Bridge; hardware functionality still requires validation with its matching device plugin.
 
-# Novel Reader Web plugin
+# Smart Reader Web plugin
 
-Version 0.4.2 imports user-selected TXT and reflowable EPUB novels through the Host Bridge and
+## Text-only narration (0.4.41 / glasses v23)
+
+While narration is preparing, playing or paused, the phone skips EPUB image
+pages during follow-along and stops sending image frames, including remaining
+tiles of an in-flight transfer. Stop narration to read with illustrations again.
+The EPUB index and original text offsets are unchanged. PDF remains text-only.
+
+Phone 0.4.40 and glasses v22 use the name Smart Reader for TXT, EPUB and
+text-based PDF reading. The plugin ID, storage keys and `gm.novel-reader`
+protocol remain unchanged.
+
+## Voice and speed changes (0.4.39)
+
+During playback, selecting a voice or releasing the speed slider restarts
+narration at the latest spoken position. Otherwise, changing either setting
+does not start playback or send text to Edge TTS. This includes choosing
+**Not now**, stopping, pausing and reaching the end of a book. Continue keeps
+any retained audio; new settings apply to the next passage not already queued.
+
+## Narration sentence highlight (0.4.35 / glasses 19)
+
+Phone preview and glasses text highlight the current spoken sentence. Online
+word timings or system speech boundary events map through the source's original
+UTF-8 offsets; engines without boundary events use the existing approximate
+progress estimate. Sentence boundaries include Chinese/English terminators and
+closing quotation marks, with decimal points retained inside a sentence. A very
+long sentence split across bounded synthesis passages highlights the current
+passage portion. Highlight updates coalesce and are sent only when the selected
+range changes, not on every audio tick. Display delay/failure does not pause audio.
+
+The new additive command 10 is documented in the glasses README. Both packages
+must be updated to gm.novel-reader 1.8. It does not alter the Host/Bridge ABI.
+Preview uses text nodes and mark elements, keeping user book HTML inert. Pausing
+retains the current range; stopping, ending or switching books clears it. On the
+glasses, a crossing sentence is clipped to each page and retained across FOLLOW
+page updates. Hidden/call-covered text remains hidden while state can update.
+
+Checks: reader-highlight.test.mjs, test_reader_highlight.c (including existing
+call-UI/lifecycle tests), and RV32 preview frame comparisons for applying/clearing
+selection. Physical timing, optical contrast and lock-screen behavior still need
+device testing.
+
+## Lock screen and background (0.4.34)
+
+Page visibility changes and the Host suspended lifecycle state no longer pause
+narration. A session whose user has already enabled audio may finish preparing
+and begin while hidden. An unanswered enable-audio dialog waits for a visible
+page. The glasses narration toggle can pause/resume while the phone page is
+hidden. Explicit pause/stop, connection loss, denied permissions, failed runtime
+states and actual page teardown retain their existing handling. The plugin
+cannot prevent an OS or App host from freezing its WebView/audio process;
+physical lock-screen and background execution must be checked on each host.
+
+## Start narration confirmation (0.4.31)
+
+Before the first automatic narration in a newly opened reader, an in-page
+confirmation offers Enable narration and Not now. Enable resumes Web Audio
+directly in the phone click handler, then continues once playback is unlocked
+and the book/glasses are ready. Not now (or dismissing with Escape/Back) turns
+automatic narration off and saves that preference; explicit manual reading
+remains available. Other page clicks no longer unlock and start automatic audio.
+The Chinese and English built-in instructions now begin with their User Guide
+heading and explain this choice.
+
+## Built-in instructions (0.4.30)
+
+The User Guide button opens the built-in Chinese or English guide in the reader,
+including when imported novels occupy the library. The revised guide covers PDF
+text-layer support and limits, initial online-audio activation, primary-button
+single/double/long presses, exit cancellation, and optional host-mapped accessory
+navigation. Its new built-in file identities ensure old saved indexes are not
+reused for the expanded text. No imported book or saved bookmark is removed.
+
+## Online audio activation (0.4.29)
+
+WebView autoplay policy can require a phone gesture before the first online
+voice playback. A newly opened reader waits with an explicit enable-audio hint
+instead of starting and immediately reporting a blocked/paused state. A trusted
+phone click unlocks Web Audio synchronously; when ready, pending automatic
+narration can continue. Later playback waits for an in-flight AudioContext resume
+before declaring audio blocked. Explicit pause/stop and background handling still
+apply. If the host denies playback, the reader retains its position and shows
+the failure. A glasses/Bluetooth input does not grant phone user activation.
+
+## PDF import (0.4.28)
+
+The existing custom `novel_reader` glasses companion is reused without changing
+the gm.novel-reader 1.7 protocol. Phone-side PDF.js extracts UTF-8 text, and the
+glasses receive the same bounded text windows used for local layout. PDF text
+supports page-based contents, reading progress, bookmarks, scroll/page modes,
+font selection, and the existing narration pipeline. TXT/EPUB import is retained.
+
+PDF resources and CMaps are bundled locally; no online converter or OCR service
+is used. Import accepts files up to 128 MiB (since 0.4.33), at most 10000 pages, 512 KiB extracted
+text per page and 16 MiB extracted text overall. The parser temporarily retains
+the PDF binary and one parsed document. Only four extracted text pages are
+cached; text is extracted again on demand after reopening. Page positions are
+stored in the existing paginated chapter index, not as a whole-book string in
+Bridge storage. Cached PDF objects are released on reader teardown or when
+switching away from the PDF.
+
+This is text reflow, not a PDF page viewer. Reading order depends on the PDF's
+text layer; multi-column layouts may not extract in natural novel order. Original
+font/layout/illustrations are not preserved. Empty/image-only pages are skipped,
+and their count is shown after import. An entirely scanned PDF is rejected with
+an OCR explanation. Password-required PDFs are rejected with a specific message.
+The text extractor disables dynamic code evaluation and WebAssembly. The bundled
+PDF.js release and Apache-2.0 notice are under `vendor/pdfjs/`.
+
+Verify with `node --test tools/test/reader-pdf.test.mjs` from `PhoneSDK/`, then
+import a text-layer PDF on the phone and check contents navigation, resume,
+font/page controls and narration against the matching glasses package. Simulator
+and unit checks do not establish physical-device compatibility or memory use.
+
+Version 0.4.18 imports user-selected TXT and reflowable EPUB novels through the Host Bridge and
 stores the selected source files in the App's private plugin directory. The
 phone plugin normalizes book text to UTF-8 and serves bounded text windows to
 the paired `novel_reader.gmp`. For EPUB, JPEG and PNG resources referenced by
@@ -16,6 +130,200 @@ ticket, the reader transparently requests a fresh ticket before reporting an
 error.
 
 ## Persistent library
+
+Version 0.4.18 restyles native selects with a muted dark-green palette, compact
+13–14px text, a consistent arrow and visible keyboard focus. Controls retain
+44px touch targets. Native popup styling remains partly controlled by the phone
+OS/WebView. Speech, saved preferences and glasses v17 compatibility are unchanged.
+
+Version 0.4.17 defaults new books to Page Turn, new preferences to automatic
+narration enabled and Edge online TTS. Saved engine, switch and book-mode choices
+are respected. Previously saved Scroll books must be switched to Page Turn for
+narration, or enable the automatic narration switch explicitly to change mode.
+
+Version 0.4.16 removes explanatory copy below narration settings and switches
+and shortens voice/rate labels. Loading, playback and error status remain.
+Behavior and the glasses v17 requirement are unchanged.
+
+### Speech controls and display switches (0.4.15, glasses v17 required)
+
+Update both components: phone 0.4.15 requires `gm.novel-reader` 1.7 from glasses
+v17. During narration, glasses single-click now pauses/resumes the retained
+speech source instead of restarting the auto-turn timer or destroying narration.
+Phone state acknowledges the request; both Edge and system voices use the same
+toggle. A suspended/hidden phone page or disconnected glasses cannot resume
+speech. Browser autoplay restrictions may still require tapping Continue on the
+phone. Ordinary glasses auto-scroll/turn controls are unchanged outside narration.
+
+**Automatic narration** defaults on for new users. The built-in guides respect
+the saved setting and voice selection, just like imported books. Choosing
+**Not now** disables automatic narration across restarts. Enabling it switches the
+current book to Page Turn mode and starts when glasses report progress; later
+book opens start automatically. Pause remains paused, Stop cancels the pending
+auto-start, and disabling the switch stops speech. Errors do not auto-retry.
+The current spoken-passage preview on the phone has been removed; playback and
+loading controls and the ordinary book preview remain.
+
+**Show novel on glasses** defaults on and is saved independently. Turning it off
+hides novel text, chapter/progress labels, notices and image rendering without
+stopping speech. Internal layout/text synchronization continues so enabling it
+shows the current tracked position. This is content visibility, not hardware
+screen power control or exiting the glasses plugin. Long-hold exit feedback
+remains available. Current EPUB images are requested again when revealed.
+
+### Faster Edge start and loading feedback (0.4.14)
+
+Edge narration starts with a short passage: 30–60 CJK characters, or roughly
+80–160 English characters (usually 15–25 words), preferring a sentence ending.
+The second passage uses 200–400 characters; subsequent passages retain the
+bounded 800–1200 character policy. Short book endings may contain less text.
+The next passage is requested while the first is still synthesizing, not only
+after playback starts. At most two synthesis/audio entries remain in flight.
+This reduces the initial amount of synthesis; it cannot eliminate network or
+service latency and does not guarantee gapless playback on a slow connection.
+
+The phone shows a localized spinner/status while loading text, preparing or
+synthesizing speech, downloading/decoding audio, and waiting between passages.
+Background prefetch does not replace the current playback status. Stop/pause,
+engine changes, disconnection and errors clear loading and cancel stale work.
+System TTS segmentation remains unchanged. UTF-8 book offsets, speech-boundary
+follow-along and automatic page turns are retained; synthesis completion alone
+does not advance the displayed page. No changes to glasses v16 are needed.
+
+### System and Edge TTS (0.4.12)
+
+Select **System TTS** (the default) or **Edge TTS (online)** under Read Aloud.
+Both use the existing audio-first follow-along and automatic page-turn path.
+Changing engines stops current/queued speech; press Read from Current Position
+to restart. The engine and each engine's voice choice are saved independently.
+System voices still come from the phone. Version 0.4.13 includes a checked snapshot
+of 44 Edge roles: 14 Chinese (mainland Mandarin, Cantonese, Taiwan and regional
+variants) and 30 English (US, UK, Australia, Canada, Ireland, India, New Zealand).
+The list shows locale and gender. Original role identities and automatic defaults
+(Xiaoxiao/Aria) are unchanged. Automatic language matching and 0.5–2x speed remain.
+`edge-voices.js` records the service catalog snapshot checked on 2026-12-16;
+listing is not a guarantee of permanent service availability or a playback test
+of every voice. No catalog request is required at plugin startup.
+
+Edge connects directly by browser WebSocket to Microsoft's read-aloud service;
+there is no custom server or native channel. It needs optional network permission,
+audio playback permission, and an App whose GeckoView UA is compatible with that
+service (the appended-Edge-UA diagnostic App was tested separately). Stock App
+versions may reject the handshake. The unofficial endpoint has no availability
+guarantee. Errors stop speech with a retry message; select System TTS to recover
+without a network connection. This does not imply all system voices are offline.
+
+Edge sends the current passage and one prefetched passage to Microsoft. Each
+passage is bounded to 1200 Unicode code points and 3 MiB compressed audio; decoded
+audio exists only for the current/next passage. Word timings drive existing
+UTF-16-to-book-offset tracking. Missing/unmappable timings use the existing
+explicitly approximate tracking. Following-page display requests never block
+audio. The next passage is synthesized/decoded while the current one plays;
+network latency can still create a gap if prefetch is not ready in time.
+Pause, stop, engine/book changes, disconnect and lifecycle suspension cancel
+current/queued work and invalidate late callbacks. Continue restarts at the last
+reported word. No audio is stored persistently.
+
+`edge-token.js` adapts LGPL-3.0-only code from
+`rany2/edge-tts@cb000db4fc6ca508faf482ca4aa889f225835622`; its source and license
+copies are included in this package. `edge-direct.js` extends the previously
+tested direct-lab transport with long passages, rate and word metadata.
+No changes to the glasses protocol or companion v16 are required.
+
+### Narration voices (0.4.8)
+
+The voice selector lists actual system/browser voices with their language and
+local/online indicator. Automatic matches the text language. An explicit choice
+uses that voice and its language. See **Voice and speed changes** above for
+when the choice takes effect. The choice is saved through
+Bridge storage using a stable voice identity, not a list index. If a saved voice
+is missing, the UI explains the automatic fallback and retains the preference
+for when that voice returns. Delayed `voiceschanged` events refresh the list.
+For System TTS, no extra voices or voice cloning are installed. Availability
+depends on the phone's speech engine. Edge roles are listed separately.
+
+### Audio-first continuous narration (0.4.11)
+
+Read Aloud is available only in Page Turn mode. The Test Voice button has been
+removed. Only initial positioning waits for a glasses layout reply. Each TTS
+request now contains up to 1200 Unicode code points (at most 2400 UTF-16 units),
+preferring a sentence/word boundary after 800 characters. These segments span
+multiple screen pages; page turns do not stop, restart, or replace the utterance.
+One following segment is queued ahead. File reads and memory remain bounded;
+the entire novel is never queued. EPUB illustration markers are omitted.
+
+Spoken UTF-16 boundary positions map back to original UTF-8 book offsets even
+after soft wraps and image markers are removed. FOLLOW requests are serialized
+and coalesced independently of playback. Slow/failed display replies warn but
+do not stop audio; actual disconnection and lifecycle suspension still pause it.
+If the engine reports no boundary positions after two seconds, the UI explicitly
+labels approximate tracking, using elapsed time and rate (5 CJK or 14 other
+UTF-16 units per second at 1x). This is not measured speech progress and can drift.
+Real boundary events take precedence. Audio continuity takes priority over exact
+page synchronization; the prior guarantee of reading a whole page before turning
+does not apply to estimated tracking.
+
+Pausing cancels current and queued speech; resume uses the last reported word,
+or replays the current passage if the engine provides no positions. Automatic
+timed page turns remain paused. Changing mode stops narration. Use glasses v16;
+no new native protocol/firmware is required by this update. The previous page
+preview command is no longer used by phone 0.4.11. Segment transitions can still
+have engine-specific gaps; queueing does not provide a pre-rendered audio cache.
+
+### System language (0.4.6)
+
+One package contains English and Simplified Chinese UI. The phone uses the
+WebView's primary `navigator.languages` / `navigator.language` preference:
+`zh`, `zh-*`, and `zh_*` select Chinese; everything else falls back to English.
+Labels, narration statuses, confirmations and known errors are localized.
+Unknown Host error details remain verbatim for diagnosis. Language changes
+are applied on `languagechange` or when returning to the visible page, without
+restarting narration. Book narration follows
+the actual text. Glasses v14 independently reads its Host locale.
+
+Original book titles, chapters and prose are not translated. TXT index v2 marks
+generated "Full Text" headings for localization; existing TXT books are reindexed
+on next open, preserving saved progress/bookmarks. No extra fonts or firmware
+ABI changes are required. Use phone 0.4.6 with glasses v14 for bilingual UI.
+
+### Browser speech behavior
+
+Grant `audio.playback`, open a TXT or EPUB book, and select Read from Current
+Position in the Read Aloud panel. The browser speaks bounded multi-page passages,
+continues across windows and chapters, and skips EPUB illustration markers.
+Only bounded text windows and up to two passages are held for narration.
+Display page boundaries still come from the glasses layout.
+
+Pause Narration cancels speech, avoiding unreliable native pause/resume engines.
+Continue resumes at the last reported UTF-16 speech boundary, potentially
+repeating that word. If the engine supplies no boundaries, it replays the passage.
+This changes spoken text only, not raw UTF-8 book offsets or displayed position.
+Stop Speech clears the narration session. Speed ranges from 0.5x to 2x; see
+**Voice and speed changes** above for timing. The panel displays the
+current passage. Displayed/saved reading positions update on FOLLOW acknowledgement;
+speech does not wait for those replies. Auto-scroll is paused.
+This is whole-page follow-along, not word-by-word highlighting. Blank space
+and illustration markers are skipped. Stop leaves automatic scrolling paused.
+
+Opening/deleting a book or explicitly changing pages, chapters, or bookmarks
+stops old narration. Manual glasses movement also stops narration when its
+progress report arrives. Disconnection, page hiding and runtime suspension pause narration; returning does not
+automatically resume. Closing the plugin cancels pending speech. Old file reads
+and speech callbacks cannot enter a new narration session. Speech/file failures
+pause for explicit retry without skipping unfinished text. Late/duplicate engine
+callbacks cannot advance another page. Playback timeout scales with text length
+and rate (2–10 minutes); startup has a separate timeout. No continuous playback
+guarantee is made for OS TTS latency, online synthesis or Bluetooth transport.
+
+This uses `speechSynthesis`, not the Edge TTS service, and does not export MP3.
+Online system voices may send text to their provider. Voice availability and
+output routing belong to the phone/Host. Long-session playback, lock-screen
+behavior and output through glasses require physical-device verification.
+Requires the reader glasses plugin v16, protocol 1.6. Update BOTH packages in Studio.
+Initial alignment failure pauses narration. Later tracking failures warn without
+interrupting audio; text/engine errors still pause for retry.
+
+Reference: https://developer.mozilla.org/en-US/docs/Web/API/SpeechSynthesis
 
 The Web plugin declares `files.user-selected` and `storage` permissions and
 uses the corresponding Bridge APIs:
@@ -95,5 +403,5 @@ controls, and privacy cleanup.
 Build the Web plugin package from `PhoneSDK`:
 
 ```sh
-node tools/build-mmpkg.mjs examples/novel-reader dist/novel-reader-0.4.2.mmpkg
+node tools/build-mmpkg.mjs examples/novel-reader dist/novel-reader-0.4.27.mmpkg
 ```

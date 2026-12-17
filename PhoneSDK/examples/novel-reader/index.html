@@ -3,108 +3,185 @@
   <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'">
-    <title>Novel Reader</title>
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' wss://speech.platform.bing.com; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'">
+    <title>Smart Reader</title>
     <link rel="stylesheet" href="./style.css">
   </head>
   <body>
-    <header class="topbar">
-      <div>
-        <p class="eyebrow">NOVEL READER</p>
-        <h1>Novel Reader</h1>
-      </div>
-      <button id="bridge-state" class="connection" type="button">Connecting to glasses…</button>
-    </header>
-
     <main class="layout">
-      <aside class="library-panel">
-        <div class="section-heading">
-          <h2>My Library</h2>
-          <span id="book-count">0 books</span>
-        </div>
-        <button id="import-button" class="import-button" type="button" aria-describedby="file-import-hint" disabled>Import TXT / EPUB</button>
-        <label class="field-label" for="encoding">TXT Encoding</label>
-        <select id="encoding">
-          <option value="auto">Auto Detect</option>
-          <option value="utf-8">UTF-8</option>
-          <option value="gb18030">GBK / GB18030</option>
-          <option value="utf-16le">UTF-16 LE</option>
-          <option value="utf-16be">UTF-16 BE</option>
-        </select>
-        <p id="file-import-hint" class="hint">Files are stored by the app. Storage usage will appear here.</p>
-        <div id="book-list" class="book-list"></div>
-      </aside>
+      <header class="topbar">
+        <details class="library" id="library">
+          <summary>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h4v16H3zM10 4v16M14 5l4-1 4 15-4 1z"/></svg>
+            Library
+          </summary>
+          <div class="panel library-body">
+            <button id="import-button" class="primary" type="button" aria-describedby="file-import-hint" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+              Import TXT / EPUB / PDF
+            </button>
+            <div class="setting">
+              <label for="encoding">TXT Encoding</label>
+              <select id="encoding">
+                <option value="auto">Auto Detect</option>
+                <option value="utf-8">UTF-8</option>
+                <option value="gb18030">GBK / GB18030</option>
+                <option value="utf-16le">UTF-16 LE</option>
+                <option value="utf-16be">UTF-16 BE</option>
+              </select>
+            </div>
+            <p class="hint">PDF: text-based files only, up to 128 MiB. Scanned pages need OCR; password-protected PDFs are not supported.</p>
+            <p id="file-import-hint" class="hint">Files are stored by the app. Storage usage will appear here.</p>
+            <div class="section-heading">
+              <span id="book-count">0 books</span>
+              <button id="user-guide" type="button">User Guide</button>
+            </div>
+            <div id="book-list" class="book-list"></div>
+          </div>
+        </details>
+        <button id="bridge-state" class="connection" type="button">Connecting to glasses…</button>
+      </header>
 
-      <section class="reader-panel">
-        <div id="empty-state" class="empty-state">
-          <span class="empty-icon">BOOK</span>
-          <h2>Import a novel to start reading</h2>
-          <p>Your phone stores the book; your glasses lay out and scroll the text.</p>
-        </div>
+      <div id="empty-state" class="panel empty-state">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>
+        <h1>Import a file to start reading</h1>
+        <p>Your phone stores the book; your glasses lay out and scroll the text.</p>
+      </div>
 
-        <div id="reader" hidden>
+      <div id="reader" hidden>
+        <section class="panel reading" aria-labelledby="book-title">
           <div class="reader-heading">
-            <h2 id="book-title"></h2>
+            <div class="book-info">
+              <h1 id="book-title"></h1>
+              <p id="chapter-name">Full Text</p>
+            </div>
             <div class="heading-actions">
-              <button type="button" data-action="directory">Contents</button>
-              <button type="button" data-action="bookmark">Bookmarks</button>
-              <button type="button" data-action="delete" class="danger">Delete</button>
+              <button type="button" data-action="directory" aria-label="Contents">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h1M4 12h1M4 19h1M9 5h11M9 12h11M9 19h11"/></svg>
+              </button>
+              <button type="button" data-action="bookmark" aria-label="Bookmarks">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5q0-2 2-2h10q2 0 2 2v16l-7-5-7 5z"/></svg>
+              </button>
+              <button type="button" data-action="delete" aria-label="Delete" class="danger">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 13q0 2 2 2h8q2 0 2-2l1-13M10 10v7M14 10v7"/></svg>
+              </button>
             </div>
           </div>
-
           <div class="phone-preview-frame">
             <article id="phone-preview" class="phone-preview"></article>
             <img id="phone-illustration" class="phone-illustration" alt="EPUB illustration" hidden>
           </div>
-
-          <p id="chapter-name" class="chapter-name">Full Text</p>
           <div class="progress-row">
-            <progress id="progress" max="100" value="0"></progress>
+            <progress id="progress" max="100" value="0" aria-labelledby="book-title progress-text"></progress>
             <span id="progress-text">0%</span>
           </div>
-
           <div class="controls">
-            <button type="button" data-control="pageUp">Previous Page</button>
-            <button type="button" data-control="lineUp">Previous Line</button>
-            <button id="play-toggle" type="button" data-control="pause" class="primary">Pause Auto-scroll</button>
-            <button type="button" data-control="lineDown">Next Line</button>
-            <button type="button" data-control="pageDown">Next Page</button>
+            <button type="button" data-control="pageUp" aria-label="Previous Page">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5l-7 7 7 7"/></svg>
+            </button>
+            <button type="button" data-control="lineUp" aria-label="Previous Line">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 15l7-7 7 7"/></svg>
+            </button>
+            <button id="play-toggle" type="button" data-control="pause">Pause Auto-scroll</button>
+            <button type="button" data-control="lineDown" aria-label="Next Line">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9l7 7 7-7"/></svg>
+            </button>
+            <button type="button" data-control="pageDown" aria-label="Next Page">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l7 7-7 7"/></svg>
+            </button>
           </div>
+        </section>
+      </div>
 
-          <div class="settings">
-            <label>Glasses Font
-              <select id="font-mode">
-                <option value="0">Standard</option>
-                <option value="1">Large</option>
-              </select>
-            </label>
-            <label>Reading Mode
-              <select id="reading-mode">
-                <option value="scroll" selected>Scroll</option>
-                <option value="page">Page Turn</option>
-              </select>
-            </label>
-            <label id="scroll-speed-setting">Scroll Speed
-              <select id="scroll-speed">
-                <option value="8">Slow</option>
-                <option value="16" selected>Standard</option>
-                <option value="24">Fast</option>
-              </select>
-            </label>
-            <label id="page-interval-setting" hidden>
-              <span class="setting-heading">Page Interval <output id="page-interval-value">10s</output></span>
-              <input id="page-interval" type="range" min="4" max="20" step="1" value="10">
-              <span class="range-limits"><span>4s</span><span>20s</span></span>
-            </label>
-            <button id="push-to-glasses" type="button" class="primary">Send to Glasses</button>
-          </div>
+      <section class="panel speech-probe" aria-label="Narration">
+        <div class="section-heading">
+          <h2>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4M7.5 6v12M12 2v20M16.5 8v8M21 5v14"/></svg>
+            Read Aloud
+          </h2>
+          <label class="switch"><span>Auto-read</span><input id="speech-auto" type="checkbox" checked disabled role="switch"></label>
         </div>
-
-        <p id="status" class="status">Initializing local library…</p>
+        <div class="speech-actions">
+          <button id="speech-preview" class="primary" type="button" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M6 4v16l14-8z"/></svg>
+            Read from Current Position
+          </button>
+          <button id="speech-pause" type="button" disabled>Pause Narration</button>
+          <button id="speech-stop" type="button" disabled>Stop Speech</button>
+        </div>
+        <div id="speech-loading" class="speech-loading" role="status" aria-live="polite" hidden><span class="speech-spinner" aria-hidden="true"></span><span id="speech-loading-text"></span></div>
+        <p id="narration-status" class="status" role="status" aria-live="polite">Open a book, then start narration.</p>
+        <div class="setting">
+          <label for="speech-engine">Engine</label>
+          <select id="speech-engine" disabled>
+            <option value="system">System TTS</option>
+            <option value="edge" selected>Edge TTS (online)</option>
+          </select>
+        </div>
+        <div class="setting">
+          <label for="speech-voice">Voice</label>
+          <select id="speech-voice" aria-describedby="speech-voice-hint" disabled>
+            <option value="">Automatic (match text language)</option>
+          </select>
+        </div>
+        <p id="speech-voice-hint" class="hint" role="status" hidden></p>
+        <div class="slider">
+          <label class="setting-heading" for="speech-rate">Narration speed <output id="speech-rate-value">1×</output></label>
+          <input id="speech-rate" type="range" min="0.5" max="2" step="0.1" value="1">
+        </div>
       </section>
+
+      <section class="panel settings" aria-labelledby="settings-title">
+        <div class="section-heading">
+          <h2 id="settings-title">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 13l2-7q.4-2 3-2M22 13l-2-7q-.4-2-3-2M10 14q2-2 4 0"/><rect x="2" y="11" width="8" height="8" rx="3"/><rect x="14" y="11" width="8" height="8" rx="3"/></svg>
+            Reading
+          </h2>
+          <label class="switch"><span>Display on glasses</span><input id="glasses-display" type="checkbox" checked disabled role="switch"></label>
+        </div>
+        <div class="setting">
+          <label for="font-mode">Font size</label>
+          <select id="font-mode">
+            <option value="0">Standard</option>
+            <option value="1">Large</option>
+          </select>
+        </div>
+        <div class="setting">
+          <label for="reading-mode">Mode</label>
+          <select id="reading-mode">
+            <option value="scroll">Scroll</option>
+            <option value="page" selected>Page Turn</option>
+          </select>
+        </div>
+        <div class="setting" id="scroll-speed-setting" hidden>
+          <label for="scroll-speed">Scroll Speed</label>
+          <select id="scroll-speed">
+            <option value="8">Slow</option>
+            <option value="16" selected>Standard</option>
+            <option value="24">Fast</option>
+          </select>
+        </div>
+        <div class="slider" id="page-interval-setting" hidden>
+          <label class="setting-heading" for="page-interval">Page Interval <output id="page-interval-value">10s</output></label>
+          <input id="page-interval" type="range" min="4" max="20" step="1" value="10">
+          <div class="range-limits"><span>4s</span><span>20s</span></div>
+        </div>
+        <button id="push-to-glasses" type="button">Send to Glasses</button>
+      </section>
+
+      <p id="status" class="status" role="status">Initializing local library…</p>
     </main>
 
-    <dialog id="list-dialog">
+    <dialog id="audio-start-dialog" aria-labelledby="audio-start-title" aria-describedby="audio-start-description">
+      <h2 id="audio-start-title">Enable narration?</h2>
+      <p id="audio-start-description">Start reading this book aloud? Online voices require an internet connection and send the text to the speech provider.</p>
+      <div class="audio-start-actions">
+        <button id="audio-start-decline" type="button">Not now</button>
+        <button id="audio-start-enable" type="button" class="primary">Enable narration</button>
+      </div>
+    </dialog>
+
+    <dialog id="list-dialog" aria-labelledby="dialog-title">
       <div class="dialog-heading">
         <h2 id="dialog-title">Contents</h2>
         <button id="dialog-close" type="button">Close</button>
@@ -112,6 +189,7 @@
       <div id="dialog-list" class="dialog-list"></div>
     </dialog>
 
+    <script type="module" src="./reader-select.js"></script>
     <script type="module" src="./plugin.js"></script>
   </body>
 </html>

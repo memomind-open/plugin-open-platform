@@ -1,0 +1,138 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
+import { toggleNarration, createNarrationStateSync, shouldAutoNarrate } from '../../examples/novel-reader/reader-narration-controls.js';
+import { createNarrator } from '../../examples/novel-reader/reader-narration.js';
+import { encodeControl, readerControl, readerAction } from '../../examples/novel-reader/reader-protocol.js';
+
+test('startup rechecks readiness after visibility/lifecycle changes without overriding manual pause',async()=>{
+  const script=await readFile(new URL('../../examples/novel-reader/plugin.js',import.meta.url),'utf8');
+  const fn=script.match(/function tryAutoNarration\(\) \{[\s\S]*?\n\}/)[0];
+  let starts=0,unlocked=false;const reports=[];
+  const context={readyNarrationSession:0,currentSession:7,currentFile:{},currentOffset:0,
+    findCachedWindow:()=>({}),autoNarration:true,autoStartSession:7,speechAllowed:false,
+    connected:true,document:{hidden:true},current:{readingMode:'page'},narrator:{state:'idle'},
+    speechEngine:'edge',edgeSpeech:{isUnlocked:()=>unlocked},reportNarration:r=>reports.push(r),audioPromptDecision:'enabled',
+    shouldAutoNarrate,startNarration(){starts++;context.autoStartSession=0;context.narrator.state='playing';}};
+  const check=()=>runInNewContext(`${fn}; tryAutoNarration();`,context);
+  check();context.readyNarrationSession=7;check();assert.equal(starts,0);
+  context.document.hidden=false;check();assert.equal(starts,0);
+  context.speechAllowed=true;check();assert.equal(starts,0);
+  assert.equal(context.narrator.state,'idle');assert.equal(context.autoStartSession,7);
+  assert.match(reports.at(-1).message,/once to enable online audio/);
+  context.document.hidden=true;unlocked=true;check();assert.equal(starts,1);
+  check();assert.equal(starts,1);
+  context.narrator.state='paused';check();assert.equal(starts,1);
+  context.narrator.state='idle';check();assert.equal(starts,1);
+  context.autoStartSession=8;context.currentSession=8;check();assert.equal(starts,1);
+  assert.match(script,/if \(!document.hidden \|\| audioPromptDecision === 'enabled'\) tryAutoNarration\(\)/);
+  assert.match(script,/if \(speechAllowed\) tryAutoNarration\(\)/);
+});
+test('screen hiding and suspended lifecycle keep narration playing; failure still pauses',async()=>{
+  const script=await readFile(new URL('../../examples/novel-reader/plugin.js',import.meta.url),'utf8');
+  let visibility,lifecycle,pauses=0,starts=0;
+  const context={audioPromptDecision:'enabled',speechAllowed:true,
+    document:{hidden:true,addEventListener(name,fn){visibility=fn;}},
+    gm:{on(name,fn){lifecycle=fn;}},
+    narrator:{state:'playing',pause(){pauses++;this.state='paused';},refresh(){}},
+    tryAutoNarration(){starts++;},updateNarrationAvailability(){},renderVoices(){}};
+  const visibilityBlock=script.match(/document.addEventListener\('visibilitychange', \(\) => \{[\s\S]*?\n\}\);/)[0];
+  const lifecycleBlock=script.slice(script.indexOf("gm.on('runtime.lifecycleChanged'"),script.indexOf('gm.plugin.onMessage'));
+  runInNewContext(visibilityBlock,context);runInNewContext(lifecycleBlock,context);
+  visibility();lifecycle({state:'suspended'});
+  assert.equal(context.narrator.state,'playing');assert.equal(pauses,0);assert.equal(context.speechAllowed,true);
+  context.document.hidden=false;visibility();lifecycle({state:'running'});assert.equal(pauses,0);
+  lifecycle({state:'failed'});assert.equal(context.speechAllowed,false);assert.equal(pauses,1);
+  assert.equal(context.narrator.state,'paused');assert.ok(starts>=2);
+});
+
+test('glasses pause retains source and resume replays the unread position instead of stopping',()=>{
+  const spoken=[];let unlocks=0;
+  const env={setTimeout:()=>1,clearTimeout(){},SpeechSynthesisUtterance:class{constructor(text){this.text=text;}},
+    speechSynthesis:{speak:item=>spoken.push(item),cancel(){},getVoices:()=>[]}};
+  const narrator=createNarrator(env);
+  narrator.start({next:()=>({text:'first second',offset:0,endOffset:12})});
+  spoken[0].onstart();spoken[0].onboundary({charIndex:6});
+  assert.ok(toggleNarration(narrator,true));assert.equal(narrator.state,'paused');
+  assert.ok(toggleNarration(narrator,true,()=>unlocks++));assert.equal(narrator.state,'playing');
+  assert.equal(spoken[1].text,'second');assert.equal(unlocks,1);
+  toggleNarration(narrator,true);
+  assert.equal(toggleNarration(narrator,false),false);assert.equal(narrator.state,'paused');
+  narrator.stop();assert.equal(toggleNarration(narrator,true),false);
+});
+test('automatic narration asks once before preparing audio and waits for a decision',async()=>{
+  const script=await readFile(new URL('../../examples/novel-reader/plugin.js',import.meta.url),'utf8');
+  const fn=script.match(/function tryAutoNarration\(\) \{[\s\S]*?\n\}/)[0];
+  let opened=0,starts=0;
+  const prompt={open:false,showModal(){this.open=true;opened++;}};
+  const context={readyNarrationSession:7,currentSession:7,currentFile:{},currentOffset:0,
+    findCachedWindow:()=>({}),autoNarration:true,autoStartSession:7,speechAllowed:true,
+    connected:true,document:{hidden:false},current:{readingMode:'page'},narrator:{state:'idle'},
+    audioPromptDecision:'pending',element:()=>prompt,speechEngine:'edge',edgeSpeech:{isUnlocked:()=>true},
+    shouldAutoNarrate,startNarration(){starts++;}};
+  runInNewContext(`${fn}; tryAutoNarration();tryAutoNarration();`,context);
+  assert.equal(opened,1);assert.equal(starts,0);assert.equal(context.narrator.state,'idle');
+  context.audioPromptDecision='enabled';prompt.open=false;
+  runInNewContext(`${fn};tryAutoNarration();`,context);assert.equal(starts,1);
+});
+test('confirmation unlocks inside click before async start; decline saves automatic narration off',async()=>{
+  const script=await readFile(new URL('../../examples/novel-reader/plugin.js',import.meta.url),'utf8');
+  const block=script.slice(script.indexOf('const audioStartDialog ='),script.indexOf('\nfunction changeEngine('));
+  const nodes=new Map();const calls=[];let resolve;
+  for(const id of ['#audio-start-dialog','#audio-start-enable','#audio-start-decline'])
+    nodes.set(id,{listeners:{},close(){calls.push('close');},addEventListener(name,fn){this.listeners[name]=fn;}});
+  const context={element:id=>nodes.get(id),voiceDisposed:false,speechAllowed:true,document:{hidden:false},
+    speechEngine:'edge',edgeSpeech:{unlock(){calls.push('unlock');return new Promise(done=>{resolve=done;});}},
+    audioPromptDecision:'pending',autoNarration:true,autoStartSession:7,
+    tryAutoNarration(){calls.push('start');},renderVoices(){calls.push('render');},saveEngine(){calls.push('save');}};
+  runInNewContext(block,context);
+  nodes.get('#audio-start-enable').listeners.click();
+  assert.deepEqual(calls,['unlock','close']);assert.equal(context.audioPromptDecision,'enabled');
+  resolve(true);await Promise.resolve();assert.deepEqual(calls,['unlock','close','start']);
+  calls.length=0;nodes.get('#audio-start-decline').listeners.click();
+  assert.equal(context.autoNarration,false);assert.equal(context.autoStartSession,0);
+  assert.equal(context.audioPromptDecision,'declined');assert.deepEqual(calls,['close','render','save']);
+  context.autoNarration=true;
+  nodes.get('#audio-start-dialog').listeners.cancel({preventDefault(){calls.push('prevent');}});
+  assert.equal(context.autoNarration,false);assert.ok(calls.includes('prevent'));
+});
+test('state sync serializes mode acknowledgements, rejects stale sessions and retries failures',async()=>{
+  const sent=[],errors=[];let session=7,fail=false;
+  const sync=createNarrationStateSync(async(s,m)=>{if(fail)throw Error('offline');sent.push([s,m]);},s=>s===session,e=>errors.push(e));
+  await sync(7,'playing');await sync(7,'playing');await sync(7,'paused');await sync(7,'playing');
+  assert.deepEqual(sent,[[7,1],[7,2],[7,1]]);
+  const stale=sync(7,'paused');session=8;await stale;assert.equal(sent.length,3);
+  fail=true;await sync(8,'playing');assert.equal(errors.length,1);
+  fail=false;await sync(8,'playing');await sync(8,'idle');assert.deepEqual(sent.slice(-2),[[8,1],[8,0]]);
+});
+test('protocol includes narration mode and explicit toggle; current speech preview is removed',async()=>{
+  assert.equal(readerAction.toggleNarration,4);
+  assert.deepEqual([...encodeControl(7,readerControl.narrationState,2)],[1,3,0,0,0,7,11,0,2]);
+  const base=new URL('../../examples/novel-reader/',import.meta.url);
+  const html=await readFile(new URL('index.html',base),'utf8');
+  const js=await readFile(new URL('plugin.js',base),'utf8');
+  assert.doesNotMatch(html,/id="narration-text"/);assert.doesNotMatch(js,/#narration-text/);
+  assert.match(html,/id="speech-loading"/);assert.match(html,/id="speech-pause"/);
+  assert.match(js,/event\.action === readerAction\.toggleNarration/);
+  assert.match(html,/id="speech-auto"/);assert.match(html,/id="glasses-display"/);
+  assert.deepEqual([...encodeControl(7,readerControl.displayVisible,0)],[1,3,0,0,0,7,12,0,0]);
+  assert.match(js,/saved\?\.value\?\.autoNarration !== false/);
+  assert.match(html,/<option value="page" selected>/);
+  assert.match(html,/<option value="edge" selected>/);
+  assert.match(html,/id="speech-auto" type="checkbox" checked/);
+  assert.match(js,/changeEngine\(saved\?\.value\?\.engine, false\)/);
+  assert.match(js,/saved\?\.value\?\.glassesDisplay !== false/);
+  assert.match(js,/const sending = openOnGlasses\(currentOffset, true\)/);
+  assert.match(js,/if \(autoNarration && speechEngine === 'edge'\) edgeSpeech.unlock\(\)/);
+  assert.match(js,/element\('#speech-rate'\)\.addEventListener\('change', restartNarrationWithSettings\)/);
+  assert.match(js,/function restartNarrationWithSettings\(\) \{[^}]*if \(narrator.state !== 'playing'\) return;[^}]*startNarration\(narrationOffset\)/);
+  assert.match(js,/saveEngine\(\);\s+restartNarrationWithSettings\(\)/);
+});
+test('automatic narration starts once ready but never overrides pause, stop, hidden page or stale session',()=>{
+  const ready={enabled:true,pendingSession:7,session:7,allowed:true,connected:true,hidden:false,mode:'page',state:'idle'};
+  assert.equal(shouldAutoNarrate(ready),true);
+  for(const change of [{enabled:false},{pendingSession:0},{session:8},{allowed:false},{connected:false},
+    {hidden:true},{mode:'scroll'},{state:'paused'},{state:'playing'},{state:'ended'}])
+    assert.equal(shouldAutoNarrate({...ready,...change}),false);
+});
