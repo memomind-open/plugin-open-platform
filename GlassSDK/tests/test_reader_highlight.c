@@ -115,6 +115,30 @@ static gm_plugin_result_t capture_progress(gm_plugin_bt_channel_t channel, const
     return GM_PLUGIN_OK;
 }
 
+static void test_page_timer_after_speech_failure(void)
+{
+    gm_plugin_host_api_t host = { .bt_send=capture_progress };
+    novel_reader_t s = { .ui=&t_ui, .host=&host, .libc=&t_libc, .session=7,
+        .connected=1, .total_bytes=200, .active=1, .playing=1, .reading_mode=MODE_PAGE,
+        .page_interval_seconds=4, .page_elapsed=3900, .next_ready=1,
+        .page_start={0,100}, .page_end={100,200}, .page_type={PAGE_TEXT,PAGE_TEXT} };
+    uint8_t command[9]={1,COMMAND_CONTROL,0,0,0,7,CONTROL_NARRATION_STATE,0,1};
+    assert(receive_message(&s,command,sizeof(command)) && !s.playing && !s.page_elapsed);
+    command[8]=2;
+    assert(receive_message(&s,command,sizeof(command)));
+    on_loop(&s,5000);
+    assert(!s.playing && s.current_page==0);
+    command[8]=0;
+    assert(receive_message(&s,command,sizeof(command)) && !s.playing);
+    command[6]=CONTROL_PLAY;
+    assert(receive_message(&s,command,sizeof(command)) && s.playing && !s.narration_state);
+    on_loop(&s,3999);
+    assert(s.current_page==0);
+    on_loop(&s,1);
+    assert(s.current_page==1);
+    puts("reader fallback: pause holds and speech failure restores the configured page interval");
+}
+
 static void test_scroll_after_narration(void)
 {
     gm_plugin_host_api_t host = { .bt_send = capture_progress };
@@ -161,11 +185,129 @@ static void test_scroll_after_narration(void)
     puts("reader scroll: mode handoff, late idle, pause/resume, legacy and visible ranges passed");
 }
 
+typedef struct {
+    label_box_t box;
+    gm_plugin_lvgl_obj_t *parent;
+    char text[48];
+    int background, opacity;
+} exit_widget_t;
+static exit_widget_t widgets[16];
+static unsigned widget_count;
+static gm_plugin_lvgl_obj_t *new_widget(gm_plugin_lvgl_obj_t *parent)
+{
+    assert(parent && widget_count < 16);
+    exit_widget_t *w = &widgets[widget_count++];
+    w->parent = parent;
+    w->background = -1;
+    return (void *)w;
+}
+static void widget_style(gm_plugin_lvgl_obj_t *o, gm_plugin_lvgl_style_prop_t prop,
+                         gm_plugin_lvgl_style_value_t value, gm_plugin_lvgl_selector_t selector)
+{
+    exit_widget_t *w = (void *)o;
+    if (selector != GM_PLUGIN_LVGL_SELECTOR_MAIN) return;
+    if (prop == GM_PLUGIN_LVGL_STYLE_BG_COLOR) w->background = value.color.full;
+    if (prop == GM_PLUGIN_LVGL_STYLE_BG_OPA) w->opacity = value.num;
+}
+static void widget_text(gm_plugin_lvgl_obj_t *o, const char *v)
+{
+    exit_widget_t *w = (void *)o;
+    snprintf(w->text,sizeof(w->text),"%s",v);
+}
+static void test_exit_panel(void)
+{
+    gm_plugin_lvgl_api_t ui = t_ui;
+    ui.obj_create=ui.label_create=ui.line_create=ui.arc_create=new_widget;
+    ui.obj_set_size=track_size; ui.obj_add_flag=hide_label; ui.obj_clear_flag=show_label;
+    ui.style_set=widget_style; ui.label_set_text=widget_text;
+    gm_plugin_host_api_t host = { .display_get_info=t_info };
+    novel_reader_t s = { .ui=&ui, .host=&host, .libc=&t_libc, .chinese=1 };
+    assert(create_ui(&s)==GM_PLUGIN_OK);
+    exit_widget_t *panel=(void *)s.exit_panel, *arc=(void *)s.exit_arc;
+    exit_widget_t *digit=(void *)s.exit_digit, *title=(void *)s.exit_label, *hint=(void *)s.exit_hint;
+    assert(panel->parent==s.root && panel->box.hidden && panel->background==0 && panel->opacity==255);
+    assert(panel->box.width==600 && panel->box.height==350);
+    assert(arc->parent==s.exit_panel && arc->box.width==80 && arc->box.height==80);
+    assert(digit->parent==s.exit_panel && title->parent==s.exit_panel && hint->parent==s.exit_panel);
+    set_exit_source(&s,1,true);
+    assert(!panel->box.hidden && !strcmp(digit->text,"3") && !strcmp(title->text,"长按退出"));
+    assert(!strcmp(hint->text,"松开取消"));
+    s.exit_elapsed=1000; show_exit(&s); assert(!strcmp(digit->text,"2"));
+    s.chinese=0; s.exit_elapsed=2000; show_exit(&s);
+    assert(!strcmp(digit->text,"1") && !strcmp(title->text,"Hold to exit"));
+    assert(!strcmp(hint->text,"Release to cancel"));
+    s.active=1; s.page_type[0]=PAGE_IMAGE; s_call_ui.redraw_pending=false;
+    assert(draw_image_tile(&s,NULL,0,1,300,true)==GM_PLUGIN_OK);
+    set_exit_source(&s,1,false);
+    assert(panel->box.hidden && s_call_ui.redraw_pending);
+    s_call_ui.redraw_pending=false;
+    s.display_hidden=1; s.narration_state=1;
+    set_exit_source(&s,1,true); assert(!panel->box.hidden && !strcmp(digit->text,"3"));
+    set_exit_source(&s,1,false);
+    assert(panel->box.hidden && s.display_hidden && s.narration_state==1 && !s_call_ui.redraw_pending);
+    puts("reader countdown: opaque full screen, bilingual labels, image restore and hidden display passed");
+}
+
+static unsigned exit_count, exit_attempts;
+static void count_exit(void) { ++exit_count; }
+static gm_plugin_result_t capture_exit(gm_plugin_bt_channel_t channel, const void *data, uint32_t n)
+{
+    const uint8_t *p = data;
+    if (channel == READER_EVENT_CHANNEL && n == 11 && p[1] == EVENT_ACTION) {
+        assert(p[0] == 1 && p[6] == 5 && read_u32(p+2) == 7 && read_u32(p+7) == 42);
+        ++exit_attempts;
+    }
+    return t_send_result;
+}
+
+static void test_exit(void)
+{
+    gm_plugin_host_api_t host = { .bt_send=capture_exit, .app_exit=count_exit };
+    novel_reader_t s = { .ui=&t_ui, .host=&host, .libc=&t_libc, .connected=1,
+        .session=7, .resume_offset=42, .display_hidden=1, .narration_state=1 };
+    gm_plugin_event_t key = {0};
+    key.type=GM_PLUGIN_EVENT_BUTTON;
+    key.data.button.button=GM_PLUGIN_BUTTON_PRIMARY;
+    key.data.button.action=GM_PLUGIN_BUTTON_ACTION_LONG;
+    assert(on_event(&s,&key));
+    on_loop(&s,EXIT_HOLD_MS-1);
+    key.data.button.action=GM_PLUGIN_BUTTON_ACTION_RELEASE;
+    assert(on_event(&s,&key));
+    on_loop(&s,10);
+    assert(!exit_attempts && !exit_count);
+    key.data.button.action=GM_PLUGIN_BUTTON_ACTION_VERY_LONG;
+    assert(on_event(&s,&key));
+    t_send_result=GM_PLUGIN_EBUSY;
+    on_loop(&s,EXIT_HOLD_MS);
+    assert(exit_attempts==1 && !exit_count);
+    key.data.button.action=GM_PLUGIN_BUTTON_ACTION_RELEASE;
+    assert(on_event(&s,&key));
+    t_send_result=GM_PLUGIN_OK;
+    on_loop(&s,EXIT_RETRY_MS);
+    assert(exit_attempts==2 && !exit_count);
+    uint8_t ack[]={1,4,0,0,0,8};
+    assert(!receive_message(&s,ack,sizeof(ack)) && !exit_count);
+    ack[5]=7;
+    assert(receive_message(&s,ack,sizeof(ack)) && exit_count==1 && !s.narration_state);
+    s.session=0; s.locale_watch=7; s.resume_offset=42;
+    key.data.button.button=GM_PLUGIN_BUTTON_BACK;
+    key.data.button.action=GM_PLUGIN_BUTTON_ACTION_TRIGGER;
+    assert(on_event(&s,&key) && exit_attempts==3);
+    on_loop(&s,EXIT_ACK_MS);
+    assert(exit_count==2);
+    s.connected=0;
+    assert(on_event(&s,&key) && exit_count==3 && exit_attempts==3);
+    puts("reader exit: cancellation, busy retry, session ACK, timeout and disconnect passed");
+}
+
 int main(void)
 {
     assert(existing_reader_tests()==0);
+    test_exit_panel();
+    test_exit();
     test_header_notices();
     test_scroll_after_narration();
+    test_page_timer_after_speech_failure();
     gm_plugin_lvgl_api_t ui=t_ui;
     ui.label_set_selection_start=selection_start;ui.label_set_selection_end=selection_end;
     novel_reader_t s={0};s.ui=&ui;s.libc=&t_libc;s.session=7;s.total_bytes=200;

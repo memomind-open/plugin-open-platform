@@ -1,11 +1,11 @@
 {
   "id": "com.memomind.example.novel-reader",
   "name": "Smart Reader",
-  "version": 28,
+  "version": 31,
   "abi_version": 256,
   "provides": {
     "protocols": [
-      { "id": "gm.novel-reader", "version": "1.10" }
+      { "id": "gm.novel-reader", "version": "1.12" }
     ]
   }
 }

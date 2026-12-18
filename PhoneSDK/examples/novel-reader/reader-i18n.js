@@ -1,10 +1,57 @@
 // UI-only translations. Never apply these to user book text or chapter names.
+let glassesLanguage;
+
 export function language(nav = globalThis.navigator) {
+  if (glassesLanguage) return glassesLanguage;
   const tag = nav?.languages?.[0] || nav?.language || 'en';
   return /^zh(?:[-_]|$)/i.test(tag) ? 'zh-CN' : 'en';
 }
 
+// Wait briefly for the initial UI language. Older companions never reply.
+// Keep accepting updates for this connection even after a slow first reply.
+export function createLocaleSync(send, refresh, timers = globalThis) {
+  let watch;
+  function apply(value) {
+    glassesLanguage = value;
+    refresh();
+  }
+  function accept({ token, language: value }) {
+    if (!watch || token !== watch.token) return;
+    watch.finish();
+    apply(value);
+  }
+  function request(token) {
+    if (watch?.waiting) return watch.ready;
+    const entry = { token, waiting: true };
+    watch = entry;
+    entry.ready = new Promise(resolve => {
+      // The phone may start slightly ahead of the glasses plugin.
+      const attempt = () => Promise.resolve().then(() => {
+        if (entry.waiting) return send(token);
+      }).catch(() => { /* A busy link can recover on the retry. */ });
+      const retry = timers.setTimeout(attempt, 600);
+      const timeout = timers.setTimeout(() => accept({ token }), 1500);
+      entry.finish = () => {
+        entry.waiting = false;
+        timers.clearTimeout(retry);
+        timers.clearTimeout(timeout);
+        resolve();
+      };
+      attempt();
+    });
+    return entry.ready;
+  }
+  function reset() {
+    watch?.finish();
+    watch = undefined;
+    apply(undefined);
+  }
+  return { request, accept, reset, matches: token => watch?.token === token };
+}
+
 export const messages = {
+  'Reading ended': '阅读已结束',
+  'Narration unavailable. Continuing with automatic page turns.': '朗读暂不可用，已切换为自动翻页。',
   'Library': '我的书架', 'Auto-read': '自动朗读', 'Display on glasses': '眼镜显示',
   'Enable “Display on glasses” first.': '请先开启眼镜显示，再关闭自动朗读。',
   'Enable “Auto-read” first.': '请先开启自动朗读，再关闭眼镜显示。',

@@ -22,6 +22,7 @@ test('empty library includes both readable guides; existing novels replace fallb
     assert.equal(indexed.encoding,'utf-8');assert.ok(indexed.chapters.length>=4);
     const window=await readNovelWindow(storage,file,indexed.encoding,0,4096);
     assert.match(window.text,/TXT/);
+    assert.equal((window.text.match(/^(?:第.章 |Chapter \d ).+\n\u3000{2}\S/gmu) ?? []).length,5);
     assert.doesNotMatch(window.text,/aiwen/i);
     assert.equal(await storage.deleteBook(file.fileId),false);
   }
@@ -71,7 +72,7 @@ test('guide-only startup honors saved narration and voice settings, including No
       createNarrator: () => ({ state: 'idle', setVoice(value) { selected = value; }, setRate() {} }),
       element: () => ({ value: 1, showModal() { prompts++; } }), setStatus(message) { assert.fail(message); },
       autoNarration: true, audioPromptDecision: 'pending', shouldAutoNarrate, speechAllowed: true, connected: true,
-      readyNarrationSession: 7, currentSession: 7, autoStartSession: 7, currentOffset: 0, currentFile: {},
+      readyNarrationSession: 7, currentSession: 7, autoStartSession: 7, manualGuideSession: 0, currentOffset: 0, currentFile: {},
       findCachedWindow: () => ({}), document: { hidden: false },
     };
     await runInNewContext(startup + '\ninitialize()', context);

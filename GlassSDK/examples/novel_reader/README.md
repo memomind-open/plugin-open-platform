@@ -1,5 +1,25 @@
 # Smart Reader
 
+Version 31 shows the 3-second exit countdown over an opaque full-screen
+panel. Releasing early restores the reader, including hidden-display mode,
+and requests a fresh image if necessary. The page timer resets when speech
+takes over so that a speech failure can restore the full reading interval.
+
+Version 30 (gm.novel-reader 1.12) sends ACTION 5 (exit) on a completed
+long press or Back/Home. Its existing 11-byte ACTION envelope carries the
+book session (or the locale watch token before opening a book) and visible
+UTF-8 offset. The phone acknowledges with CLOSE using the same token.
+The glasses retry every 150 ms for up to 600 ms, then exit locally even
+without an acknowledgement. Releasing before the countdown ends cancels exit.
+
+Version 29 (gm.novel-reader 1.11) lets the phone follow the glasses UI language
+before a book is opened. WATCH_LOCALE on 0x4E52 is six bytes: version 1, command
+11, and a nonzero big-endian u32 token. LOCALE on 0x4E53 returns version 1,
+event 9, the same token, and a byte: 0 unavailable, 1 Chinese, 2 English.
+The watch replies immediately, then only on changes. A busy send is retried
+at the next locale check. The token is independent of book sessions and is
+replaced by a new watch or cleared on disconnect or stop.
+
 Version 28 (gm.novel-reader 1.10) starts scrolling from the visible line when
 switching from Page Turn to Scroll. Delayed narration state messages no longer
 pause scrolling. A manual pause still takes precedence.
@@ -88,8 +108,8 @@ the optional Host `locale_get` when starting and every second: `zh`, `zh-*`,
 and `zh_*` (case-insensitive) select Chinese; all other, missing or failed
 locales use English. Play/pause, bookmark confirmation, exit countdown and the
 generated "Full Text" heading follow the glasses system language. Book text
-and author-supplied chapter names are unchanged. The phone independently
-follows its WebView system language. No new ABI or firmware requirement.
+and author-supplied chapter names are unchanged. If the locale is unavailable,
+the phone uses its WebView language. No new ABI or firmware requirement.
 An empty CHAPTER payload title requests the localized "Full Text" heading.
 
 Version 13 adds protocol 1.5 follow-along for phone reader 0.4.5. Existing

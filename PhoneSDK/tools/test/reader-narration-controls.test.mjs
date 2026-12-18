@@ -4,7 +4,66 @@ import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import { toggleNarration, createCallRecovery, createNarrationStateSync, shouldAutoNarrate } from '../../examples/novel-reader/reader-narration-controls.js';
 import { createNarrator } from '../../examples/novel-reader/reader-narration.js';
-import { decodeReaderEvent, encodeControl, readerControl, readerAction } from '../../examples/novel-reader/reader-protocol.js';
+import { decodeReaderEvent, encodeClose, encodeControl, readerControl, readerAction } from '../../examples/novel-reader/reader-protocol.js';
+
+test('glasses exit stops audio before saving and ignores stale or duplicate exits',async()=>{
+  const js=await readFile(new URL('../../examples/novel-reader/plugin.js',import.meta.url),'utf8');
+  const code=js.slice(js.indexOf('async function handleReaderEvent('),js.indexOf('function applyReaderPosition('))+
+    js.slice(js.indexOf('function eyeballCleanup('),js.lastIndexOf('void initialize();'));
+  for(const session of [7,0]) {
+    const calls=[], nodes={};
+    let saved;
+    const saving=new Promise(resolve=>{saved=resolve;});
+    const context={
+      READER_CHANNEL:20050,READER_EVENT_CHANNEL:20051,readerAction,decodeReaderEvent,encodeClose,
+      currentSession:session,current:{textBytes:100},currentOffset:11,connected:true,
+      voiceDisposed:false,voiceSave:Promise.resolve(),autoStartSession:7,readyNarrationSession:7,
+      subscriptionId:3,systemSynth:null,audioStartDialog:{open:false},outputHintTimer:0,saveTimer:0,
+      narrator:{dispose(){calls.push('stop');}},edgeSpeech:{dispose(){calls.push('close audio');}},
+      localeSync:{matches:token=>token===9,reset(){}},callRecovery:{cancel(){}},
+      document:{querySelectorAll:()=>[]},element:selector=>nodes[selector]??={},
+      gm:{plugin:{async sendMessage(channel,data){assert.equal(channel,20050);calls.push([...data]);}},
+        device:{async unsubscribeEvents(id){assert.equal(id,3);}},close(){calls.push('closed');}},
+      clearTimeout,closePdfReader(){},cancelImageTransfers(){},clearPhoneIllustration(){},
+      persistReadingState(){calls.push(['save',context.currentOffset]);return saving;},
+    };
+    runInNewContext(code,context);
+    const exit=token=>context.handleReaderEvent({channel:20051,data:Uint8Array.of(1,3,0,0,0,token,5,0,0,0,42)});
+    await exit(8); await exit(0);
+    assert.deepEqual(calls,[]);
+    const token=session||9;
+    await exit(token); await exit(token); context.eyeballCleanup();
+    assert.deepEqual(calls,['stop','close audio',[1,4,0,0,0,token],['save',session?42:11]]);
+    assert.equal(context.currentSession,0);
+    assert.equal(context.autoStartSession,0);
+    assert.equal(context.speechAllowed,false);
+    assert.equal(nodes.main.hidden,true);
+    assert.equal(nodes['#reader-ended'].hidden,false);
+    saved();await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(calls.at(-1),'closed');
+  }
+});
+
+test('TTS failure and startup timeout relinquish page turns; pause and stale callbacks do not', () => {
+  for (const cause of ['network','timeout','paused','stopped','unavailable']) {
+    let item, timeout, fallbacks=0;
+    const env={SpeechSynthesisUtterance:class {constructor(text){this.text=text;}},
+      setTimeout(fn){timeout=fn;return 1;},clearTimeout(){},
+      speechSynthesis:{speak(value){item=value;},cancel(){},pause(){},resume(){},getVoices:()=>[]}};
+    if(cause==='unavailable') delete env.speechSynthesis;
+    const narrator=createNarrator(env);
+    narrator.start({next:()=>({text:'test',offset:0,endOffset:4}),onSpeechFailure(){fallbacks++;}});
+    const fail=item?.onerror;
+    if(cause==='paused') narrator.pause();
+    if(cause==='stopped') narrator.stop();
+    if(cause==='timeout') timeout();
+    fail?.({error:'network'});
+    fail?.({error:'late'});
+    assert.equal(fallbacks,['paused','stopped'].includes(cause)?0:1,cause);
+    assert.equal(narrator.state,cause==='paused'?'paused':'idle',cause);
+    narrator.dispose();
+  }
+});
 
 test('call overlay events require an exact payload, a live session and a boolean state', () => {
   const data = Uint8Array.of(1,8,0,0,0,7,1);
@@ -80,8 +139,10 @@ test('startup rechecks readiness after visibility/lifecycle changes without over
 });
 test('screen hiding and suspended lifecycle keep narration playing; failure still pauses',async()=>{
   const script=await readFile(new URL('../../examples/novel-reader/plugin.js',import.meta.url),'utf8');
-  let visibility,lifecycle,pauses=0,starts=0;
+  let visibility,lifecycle,pauses=0,starts=0,localeRequests=0;
   const context={audioPromptDecision:'enabled',speechAllowed:true,
+    bridgeReady:true,connected:true,voiceDisposed:false,newSession:()=>77,
+    localeSync:{request(token){assert.equal(token,77);localeRequests++;}},
     document:{hidden:true,addEventListener(name,fn){visibility=fn;}},
     gm:{on(name,fn){lifecycle=fn;}},callRecovery:{cancel(){}},
     narrator:{state:'playing',pause(){pauses++;this.state='paused';},refresh(){}},
@@ -90,8 +151,10 @@ test('screen hiding and suspended lifecycle keep narration playing; failure stil
   const lifecycleBlock=script.slice(script.indexOf("gm.on('runtime.lifecycleChanged'"),script.indexOf('gm.plugin.onMessage'));
   runInNewContext(visibilityBlock,context);runInNewContext(lifecycleBlock,context);
   visibility();lifecycle({state:'suspended'});
+  assert.equal(localeRequests,0);
   assert.equal(context.narrator.state,'playing');assert.equal(pauses,0);assert.equal(context.speechAllowed,true);
   context.document.hidden=false;visibility();lifecycle({state:'running'});assert.equal(pauses,0);
+  assert.equal(localeRequests,1);
   lifecycle({state:'failed'});assert.equal(context.speechAllowed,false);assert.equal(pauses,1);
   assert.equal(context.narrator.state,'paused');assert.ok(starts>=2);
 });

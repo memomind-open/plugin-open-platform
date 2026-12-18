@@ -2,6 +2,26 @@
 
 # Smart Reader Web plugin
 
+## Manual guide playback and speech fallback (0.4.52 / glasses v31)
+
+Opening either built-in guide starts at the first line in Page Turn mode.
+Tapping User Guide or its library card requests narration for that session
+only, subject to the audio prompt. It does not change the saved auto-read
+preference. Opening an imported book still restores its own position.
+
+If system or Edge speech fails or times out during playback, the phone stops
+the speech queue and hands the current page back to the glasses timer. The
+timer uses the selected page interval. Pausing, stopping, losing the connection
+or receiving a call does not trigger this fallback.
+
+## Exit from the glasses (0.4.50 / glasses v30)
+
+Completing the long press or pressing Back/Home ends the current reading
+session. The phone cancels system or Edge narration and queued speech,
+acknowledges with CLOSE, saves progress, and shows a localized end screen.
+The Web Bridge cannot dismiss the native App page; use the App's close
+button. A disconnected phone cannot receive the exit notification.
+
 ## Chapter headers and scrolling (0.4.48 / glasses v28)
 
 The phone and glasses show the chapter reached on the visible page, using
@@ -173,8 +193,8 @@ toggle. A suspended/hidden phone page or disconnected glasses cannot resume
 speech. Browser autoplay restrictions may still require tapping Continue on the
 phone. Ordinary glasses auto-scroll/turn controls are unchanged outside narration.
 
-**Automatic narration** defaults on for new users. The built-in guides respect
-the saved setting and voice selection, just like imported books. Choosing
+**Automatic narration** defaults on for new users. At startup the built-in guides
+respect the saved setting and voice selection, just like imported books. Choosing
 **Not now** disables automatic narration across restarts. Enabling it switches the
 current book to Page Turn mode and starts when glasses report progress; later
 book opens start automatically. Pause remains paused, Stop cancels the pending
@@ -293,16 +313,19 @@ no new native protocol/firmware is required by this update. The previous page
 preview command is no longer used by phone 0.4.11. Segment transitions can still
 have engine-specific gaps; queueing does not provide a pre-rendered audio cache.
 
-### System language (0.4.6)
+### System language (0.4.49 / glasses v29)
 
-One package contains English and Simplified Chinese UI. The phone uses the
-WebView's primary `navigator.languages` / `navigator.language` preference:
-`zh`, `zh-*`, and `zh_*` select Chinese; everything else falls back to English.
+The phone follows the glasses UI language, not the phone app setting directly.
+Chinese tags (`zh`, `zh-*`, `zh_*`) select Simplified Chinese; other languages
+select English. The phone requests the language before selecting the first
+guide, on reconnect and on runtime resume. It retries once after 600 ms.
+If disconnected, unsupported, or unanswered after 1.5 seconds, the UI uses
+the WebView's primary `navigator.languages` / `navigator.language` preference.
+Late replies from the current watch and subsequent glasses language changes
+update the UI without replacing an open book or restarting narration.
 Labels, narration statuses, confirmations and known errors are localized.
-Unknown Host error details remain verbatim for diagnosis. Language changes
-are applied on `languagechange` or when returning to the visible page, without
-restarting narration. Book narration follows
-the actual text. Glasses v14 independently reads its Host locale.
+Unknown Host error details remain verbatim for diagnosis. Book narration
+follows the actual text.
 
 Original book titles, chapters and prose are not translated. TXT index v2 marks
 generated "Full Text" headings for localization; existing TXT books are reindexed
@@ -332,8 +355,8 @@ Opening/deleting a book or explicitly changing pages, chapters, or bookmarks
 stops old narration. Manual glasses movement also stops narration when its
 progress report arrives. Disconnection, page hiding and runtime suspension pause narration; returning does not
 automatically resume. Closing the plugin cancels pending speech. Old file reads
-and speech callbacks cannot enter a new narration session. Speech/file failures
-pause for explicit retry without skipping unfinished text. Late/duplicate engine
+and speech callbacks cannot enter a new narration session. File read failures
+pause for explicit retry; speech failures fall back to timed page turns. Late/duplicate engine
 callbacks cannot advance another page. Playback timeout scales with text length
 and rate (2–10 minutes); startup has a separate timeout. No continuous playback
 guarantee is made for OS TTS latency, online synthesis or Bluetooth transport.
