@@ -45,6 +45,7 @@ static example_call_ui_t s_call_ui;
 #define ACTION_TOGGLE_NARRATION 4U
 #define CONTROL_NARRATION_STATE 11U
 #define CONTROL_DISPLAY_VISIBLE 12U
+#define CONTROL_PROGRESS_RANGE 13U
 
 #define FONT_DEFAULT 0U
 #define FONT_LARGE 1U
@@ -158,6 +159,7 @@ typedef struct {
     uint8_t playing;
     uint8_t narration_state; /* 0=off, 1=playing/preparing, 2=paused */
     uint8_t display_hidden;
+    uint8_t progress_range;
     uint8_t connected;
     uint8_t shown_percent;
     uint8_t exit_sources;
@@ -289,9 +291,24 @@ static void sync_call_ui(novel_reader_t *self, uint32_t elapsed_ms)
     } else self->call_retry_ms = 250U;
 }
 
+/* Exclusive end of the visible text. Never include a prefetched page
+ * until a full line of it has scrolled into the viewport. */
+static uint32_t visible_end(const novel_reader_t *self)
+{
+    uint8_t slot = self->current_page;
+    uint8_t next = (uint8_t)(1U - slot);
+    if (!self->active) return self->resume_offset;
+    if (self->next_ready && self->line_height > 0 && self->scroll_y >= self->line_height &&
+        self->page_type[slot] == PAGE_TEXT && self->page_type[next] == PAGE_TEXT) {
+        uint16_t lines = (uint16_t)(self->scroll_y / self->line_height);
+        return lines < self->page_lines[next] ? self->page_line_offset[next][lines] : self->page_end[next];
+    }
+    return self->page_end[slot];
+}
+
 static void send_progress(novel_reader_t *self)
 {
-    uint8_t data[12];
+    uint8_t data[16];
     if (self->connected == 0U || self->session == 0U) return;
     data[0] = PROTOCOL_VERSION;
     data[1] = EVENT_PROGRESS;
@@ -299,7 +316,8 @@ static void send_progress(novel_reader_t *self)
     write_u32(data + 6, visible_offset(self));
     data[10] = self->playing;
     data[11] = self->font_mode;
-    (void)self->host->bt_send(READER_EVENT_CHANNEL, data, sizeof(data));
+    if (self->progress_range) write_u32(data + 12, visible_end(self));
+    (void)self->host->bt_send(READER_EVENT_CHANNEL, data, self->progress_range ? 16U : 12U);
 }
 
 static void send_follow_ready(novel_reader_t *self)
@@ -805,6 +823,7 @@ static void previous_page(novel_reader_t *self)
 static void reset_private_data(novel_reader_t *self)
 {
     clear_highlight(self);
+    self->progress_range = 0U;
     self->narration_state = 0U;
     self->call_reported = false;
     self->call_retry_ms = 0U;
@@ -968,6 +987,11 @@ static bool handle_control(novel_reader_t *self, const uint8_t *data,
     command = data[6];
     value = read_u16(data + 7);
     switch (command) {
+    case CONTROL_PROGRESS_RANGE:
+        if (value > 1U) return false;
+        self->progress_range = (uint8_t)value;
+        if (self->active) send_progress(self);
+        return true;
     case CONTROL_DISPLAY_VISIBLE:
         if (value > 1U) return false;
         self->display_hidden = value == 0U ? 1U : 0U;
@@ -987,6 +1011,8 @@ static bool handle_control(novel_reader_t *self, const uint8_t *data,
         return true;
     case CONTROL_NARRATION_STATE:
         if (value > 2U) return false;
+        /* A delayed speech acknowledgement must not stop manual scrolling. */
+        if (self->reading_mode == MODE_SCROLL) return true;
         if (value != 0U) {
             self->waiting_image = 0U;
             self->image_receiving = 0U;
@@ -1000,9 +1026,12 @@ static bool handle_control(novel_reader_t *self, const uint8_t *data,
             restore_icon(self);
         }
         self->narration_state = (uint8_t)value;
-        if (value == 0U) clear_highlight(self);
-        self->playing = 0U; /* Only speech positions may turn pages. */
-        if (value != 0U) show_notice(self, value == 1U ? ICON_PLAY : ICON_PAUSE);
+        if (value == 0U) {
+            clear_highlight(self);
+        } else {
+            self->playing = 0U; /* Only speech positions may turn pages. */
+            show_notice(self, value == 1U ? ICON_PLAY : ICON_PAUSE);
+        }
         return true; /* Not a position change: do not emit progress. */
     case CONTROL_PLAY:
         self->playing = 1U;
@@ -1039,6 +1068,14 @@ static bool handle_control(novel_reader_t *self, const uint8_t *data,
     {
         uint32_t offset = visible_offset(self);
         self->reading_mode = value == MODE_PAGE ? MODE_PAGE : MODE_SCROLL;
+        if (self->reading_mode == MODE_SCROLL) {
+            self->follow_request = 0U;
+            self->narration_state = 0U;
+            clear_highlight(self);
+            self->pause_indicated = false;
+            restore_icon(self);
+            self->playing = 1U;
+        }
         calculate_layout(self);
         self->scroll_fraction = 0U;
         self->scroll_elapsed = 0U;
@@ -1161,6 +1198,8 @@ static bool handle_follow(novel_reader_t *self, const uint8_t *data,
     uint32_t offset;
     uint8_t slot;
     bool ready = false;
+    /* A FOLLOW queued before switching modes must not seek or pause scrolling. */
+    if (self->reading_mode != MODE_PAGE) return false;
     if (length != 14U || self->session == 0U ||
         read_u32(data + 2) != self->session || read_u32(data + 6) == 0U)
         return false;

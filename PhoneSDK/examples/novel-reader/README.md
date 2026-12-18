@@ -2,6 +2,14 @@
 
 # Smart Reader Web plugin
 
+## Chapter headers and scrolling (0.4.48 / glasses v28)
+
+The phone and glasses show the chapter reached on the visible page, using
+the exclusive end offset from extended progress or a confirmed narration page.
+Bookmarks and saved progress still use the first visible line. Older glasses
+can continue reporting only the first line outside narration. Switching to
+Scroll shows the text and starts scrolling from the current position.
+
 ## Calls during narration (0.4.45 / glasses v26)
 
 On firmware with call UI notifications, the glasses report the overlay opening

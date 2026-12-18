@@ -8,6 +8,7 @@ export const messages = {
   'Library': '我的书架', 'Auto-read': '自动朗读', 'Display on glasses': '眼镜显示',
   'Enable “Display on glasses” first.': '请先开启眼镜显示，再关闭自动朗读。',
   'Enable “Auto-read” first.': '请先开启自动朗读，再关闭眼镜显示。',
+  'Switch to Page Turn before hiding the glasses display.': '滚动模式需要眼镜显示，请先切换到翻页模式。',
   'Engine': '朗读引擎', 'Voice': '朗读角色', 'Font size': '眼镜字号', 'Mode': '阅读模式',
   'Could not synchronize narration highlight: {0}': '朗读高亮同步失败：{0}',
   'Enable narration?': '是否开启朗读？',

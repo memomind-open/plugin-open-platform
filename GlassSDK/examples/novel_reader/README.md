@@ -1,5 +1,15 @@
 # Smart Reader
 
+Version 28 (gm.novel-reader 1.10) starts scrolling from the visible line when
+switching from Page Turn to Scroll. Delayed narration state messages no longer
+pause scrolling. A manual pause still takes precedence.
+
+On 0x4E52, CONTROL 13 with value 1 opts this session into extended PROGRESS
+events on 0x4E53. The original 12 bytes are unchanged; bytes 12–15 contain
+the exclusive UTF-8 end offset (u32 big-endian) of the visible page, including
+fully scrolled-in text lines but not offscreen prefetch. Value 0 or a new OPEN
+restores 12-byte events. FOLLOW_READY already includes its own page range.
+
 Version 26 adds optional CALL_UI (gm.novel-reader 1.9), sent on 0x4E53:
 7 bytes, wire version 1, event 8, session u32 big-endian, active u8 (0/1).
 The glasses report call overlay transitions during narration and retry busy

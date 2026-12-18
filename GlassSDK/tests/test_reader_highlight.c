@@ -103,10 +103,69 @@ static void test_header_notices(void)
     puts("reader icons: long title, page/scroll, both fonts, pause/restore, expiry and hidden display passed");
 }
 
+static uint8_t progress_packet[16];
+static uint32_t progress_size;
+static gm_plugin_result_t capture_progress(gm_plugin_bt_channel_t channel, const void *data, uint32_t size)
+{
+    if (channel == READER_EVENT_CHANNEL && ((const uint8_t *)data)[1] == EVENT_PROGRESS) {
+        assert(size == 12 || size == 16);
+        memcpy(progress_packet, data, size);
+        progress_size = size;
+    }
+    return GM_PLUGIN_OK;
+}
+
+static void test_scroll_after_narration(void)
+{
+    gm_plugin_host_api_t host = { .bt_send = capture_progress };
+    novel_reader_t s = { .ui = &t_ui, .host = &host, .libc = &t_libc, .session = 7,
+        .viewport_width = 580, .viewport_height = 320, .connected = 1, .total_bytes = 1000,
+        .reading_mode = MODE_PAGE, .narration_state = 2, .resume_offset = 100, .speed = 16 };
+    uint8_t command[9] = {1, COMMAND_CONTROL, 0, 0, 0, 7, CONTROL_SET_MODE, 0, MODE_SCROLL};
+    assert(receive_message(&s, command, sizeof(command)));
+    assert(s.waiting && s.requested_offset == 100 && s.playing && !s.narration_state);
+    assert(progress_size == 12);
+    uint8_t window[31] = {1, COMMAND_WINDOW, 0, 0, 0, 7, 0, 0, 0, 100, 1};
+    memcpy(window + 11, "abcdefghijklmnopqrst", 20);
+    assert(receive_message(&s, window, sizeof(window)));
+    command[6] = CONTROL_PROGRESS_RANGE;
+    command[8] = 1;
+    assert(receive_message(&s, command, sizeof(command)));
+    assert(progress_size == 16 && read_u32(progress_packet + 6) == 100 && read_u32(progress_packet + 12) == 120);
+    command[6] = CONTROL_NARRATION_STATE;
+    command[8] = 0;
+    assert(receive_message(&s, command, sizeof(command)));
+    uint8_t late_follow[14] = {1, COMMAND_FOLLOW, 0, 0, 0, 7, 0, 0, 0, 1, 0, 0, 0, 110};
+    assert(!receive_message(&s, late_follow, sizeof(late_follow)));
+    assert(!s.follow_request && visible_offset(&s) == 100);
+    on_loop(&s, 500);
+    assert(s.playing && s.scroll_y == 8);
+    command[6] = CONTROL_PAUSE;
+    assert(receive_message(&s, command, sizeof(command)));
+    on_loop(&s, 500);
+    assert(!s.playing && s.scroll_y == 8);
+    command[6] = CONTROL_PLAY;
+    assert(receive_message(&s, command, sizeof(command)));
+    on_loop(&s, 500);
+    assert(s.playing && s.scroll_y == 16);
+    s.next_ready = 1; s.page_lines[1] = 2;
+    s.page_line_offset[1][0] = 120; s.page_line_offset[1][1] = 130; s.page_end[1] = 140;
+    s.scroll_y = s.line_height - 1;
+    assert(visible_end(&s) == 120);
+    s.scroll_y = s.line_height;
+    assert(visible_end(&s) == 130);
+    s.scroll_y = 2 * s.line_height;
+    assert(visible_end(&s) == 140);
+    reset_private_data(&s);
+    assert(!s.progress_range);
+    puts("reader scroll: mode handoff, late idle, pause/resume, legacy and visible ranges passed");
+}
+
 int main(void)
 {
     assert(existing_reader_tests()==0);
     test_header_notices();
+    test_scroll_after_narration();
     gm_plugin_lvgl_api_t ui=t_ui;
     ui.label_set_selection_start=selection_start;ui.label_set_selection_end=selection_end;
     novel_reader_t s={0};s.ui=&ui;s.libc=&t_libc;s.session=7;s.total_bytes=200;

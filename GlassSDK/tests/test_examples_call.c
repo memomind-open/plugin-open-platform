@@ -290,6 +290,7 @@ int main(void)
     /* Follow only acknowledges laid-out text, not receipt of a seek. */
     reset_private_data(&reader);
     reader.session=7; reader.total_bytes=1000; reader.connected=1;
+    reader.reading_mode=MODE_PAGE;
     calculate_layout(&reader);
     uint8_t follow[14]={1,COMMAND_FOLLOW};
     write_u32(follow+2,7); write_u32(follow+6,42); write_u32(follow+10,100);

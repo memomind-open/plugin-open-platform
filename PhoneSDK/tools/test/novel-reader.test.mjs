@@ -396,13 +396,45 @@ test('deletes one bookmark and persists the remaining reading metadata', async (
   await assert.rejects(() => reader.deleteBookmark(updated, -1), /bookmark offset/u);
 });
 
+test('progress and narrated pages update the chapter on its first visible screen without moving bookmarks', async () => {
+  const js = await readFile(new URL('../../examples/novel-reader/plugin.js', import.meta.url), 'utf8');
+  const sent = [], headers = [];
+  const context = {
+    current: { textBytes: 400 }, currentSession: 7, currentOffset: 0, visibleEnd: undefined,
+    currentChapters: [0, 100, 200].map(byteOffset => ({ byteOffset, title: String(byteOffset) })),
+    chapterIndexAt, encodeChapter, glassesChapterTitle: '', chapterSync: Promise.resolve(), READER_CHANNEL: 20050,
+    gm: { plugin: { async sendMessage(channel, data) {
+      assert.equal(channel, 20050);
+      sent.push(new TextDecoder().decode(data.subarray(6)));
+    } } },
+    renderReader() { headers.push(context.chapterTitleAt(context.chapterDisplayOffset())); },
+    scheduleSave() {}, setStatus(message) { assert.fail(message); },
+  };
+  runInNewContext(js.slice(js.indexOf('function applyReaderPosition('), js.indexOf('function clearImageWaiter(')) +
+    js.slice(js.indexOf('function chapterLabel('), js.indexOf('function bookmarkLabel(')), context);
+  const progress = decodeReaderEvent(Uint8Array.of(1, 2, 0, 0, 0, 7, 0, 0, 0, 42, 1, 0, 0, 0, 0, 100));
+  assert.equal(progress.endOffset, 100);
+  await context.applyReaderPosition(progress.offset, progress.endOffset, progress.playing);
+  await context.applyReaderPosition(42, 101, true);
+  assert.equal(context.currentOffset, 42);
+  await context.applyReaderPosition(101, 200, false);
+  await context.applyReaderPosition(200, 260, false);
+  await context.applyReaderPosition(42, 100, false);
+  await context.applyReaderPosition(101, undefined, false);
+  assert.deepEqual(headers, ['0', '100', '100', '200', '0', '100']);
+  assert.deepEqual(sent, ['0', '100', '200', '0', '100']);
+  await Promise.all([context.applyReaderPosition(200, 260, false), context.applyReaderPosition(42, 100, false)]);
+  assert.equal(sent.at(-1), '0');
+  assert.deepEqual([...encodeControl(7, readerControl.progressRange, 1)], [1, 3, 0, 0, 0, 7, 13, 0, 1]);
+});
+
 test('contents follows the reading position and shows one bookmark per marked chapter', async () => {
   const js = await readFile(new URL('../../examples/novel-reader/plugin.js', import.meta.url), 'utf8');
   const list = { children: [], replaceChildren() { this.children = []; }, append(row) { this.children.push(row); } };
   let centered, jumped;
   const context = {
     chapterIndexAt, currentChapters: [0, 100, 200].map(byteOffset => ({ byteOffset, title: String(byteOffset) })),
-    currentOffset: 100, narrationBusy: false, current: { bookmarks: [{ offset: 99 }, { offset: 100 }, { offset: 199 }] },
+    currentOffset: 100, visibleEnd: undefined, narrationBusy: false, current: { bookmarks: [{ offset: 99 }, { offset: 100 }, { offset: 199 }] },
     dialogList: list, dialogTitle: {}, dialog: { showModal() { this.open = true; }, close() { this.open = false; } },
     openOnGlasses(offset) { jumped = offset; }, t: value => value,
     element: () => ({ cloneNode: () => 'bookmark' }),

@@ -184,6 +184,13 @@ test('disabling the only enabled output changes neither playback nor saved setti
   assert.equal(hint.hidden,true);assert.deepEqual(audio,['stop','unlock']);
   assert.deepEqual(saved,[[true,false],[true,true],[false,true],[true,true]]);
   assert.deepEqual(sent,[0,1]);
+  await toggle(display);
+  context.current={readingMode:'scroll'};
+  context.ensureScrollDisplay();
+  assert.equal(display.checked,true);
+  await toggle(display);
+  assert.equal(display.checked,true);assert.match(hint.textContent,/Page Turn/);
+  assert.deepEqual(saved.at(-1),[true,true]);
 });
 test('state sync serializes mode acknowledgements, rejects stale sessions and retries failures',async()=>{
   const sent=[],errors=[];let session=7,fail=false;

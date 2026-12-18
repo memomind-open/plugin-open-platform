@@ -101,6 +101,7 @@ let narrationOffset = 0;
 let narrationHighlight = null, phonePreviewState;
 let currentSession = 0;
 let glassesChapterTitle = '';
+let visibleEnd, chapterSync = Promise.resolve();
 let playing = true;
 let saveTimer;
 let savePromise = Promise.resolve();
@@ -316,6 +317,12 @@ element('#speech-auto').addEventListener('change', async event => {
     await openOnGlasses(currentOffset, true);
   } catch (error) { setStatus(`Could not save the selected voice: ${error.message}`, true); }
 });
+function ensureScrollDisplay() {
+  if (current?.readingMode !== 'scroll' || glassesDisplay) return;
+  glassesDisplay = true;
+  element('#glasses-display').checked = true;
+  saveEngine();
+}
 function syncGlassesDisplay() {
   const session = currentSession, visible = glassesDisplay;
   displaySync = displaySync.then(async () => {
@@ -325,7 +332,9 @@ function syncGlassesDisplay() {
   return displaySync;
 }
 element('#glasses-display').addEventListener('change', event => {
-  if (!allowOutputChange(event.target, autoNarration, 'Enable “Auto-read” first.')) return;
+  const scrolling = current?.readingMode === 'scroll';
+  if (!allowOutputChange(event.target, autoNarration && !scrolling,
+    scrolling ? 'Switch to Page Turn before hiding the glasses display.' : 'Enable “Auto-read” first.')) return;
   glassesDisplay = event.target.checked;
   saveEngine();
   void syncGlassesDisplay();
@@ -459,11 +468,10 @@ function startNarration(startOffset = currentOffset, freshOutput = false) {
     if (audioFollowOffsets.size > 8) audioFollowOffsets.delete(audioFollowOffsets.values().next().value);
     const page = await follow.align(session, { offset });
     if (session !== currentSession || !narrator.owns(source)) throw new Error('Reading interrupted');
-    currentOffset = page.offset;
+    // Progress events for FOLLOW are deliberately ignored. Use its layout ACK
+    // without making the audio queue wait for a chapter-title send.
     narrationPageEnd = page.endOffset;
-    playing = false;
-    renderReader();
-    scheduleSave();
+    void applyReaderPosition(page.offset, page.endOffset, false);
     return page;
   }, () => session === currentSession && narrator.owns(source),
   () => setStatus(t('Audio continues; glasses page tracking is delayed.'), true),
@@ -539,7 +547,7 @@ function renderReader() {
     return;
   }
   const percent = Math.min(100, currentOffset / Math.max(1, current.textBytes) * 100);
-  const chapter = currentChapters[chapterIndexAt(currentChapters, currentOffset)];
+  const chapter = currentChapters[chapterIndexAt(currentChapters, chapterDisplayOffset())];
   const localOffset = Math.max(0, currentOffset - activeWindow.byteOffset);
   const previewEnd = trimWindowEnd(activeWindow.bytes, localOffset,
     narrationPageEnd === undefined ? 720 : Math.min(720, narrationPageEnd - currentOffset));
@@ -659,7 +667,9 @@ async function openBook(fileId, push = true, requestedEncoding) {
   currentChapters = current.chapters;
   windowCache = [];
   const cursor = savedCursor(current);
+  ensureScrollDisplay();
   currentOffset = cursor.offset;
+  visibleEnd = undefined;
   await loadWindow(cursor.sourceOffset, cursor.windowOffset);
   playing = current.playing !== false;
   const index = books.findIndex((book) => book.fileId === fileId);
@@ -788,6 +798,9 @@ async function openOnGlasses(cursorOrOffset, forceAuto = false) {
   }
   cancelImageTransfers();
   currentSession = newSession();
+  const session = currentSession;
+  visibleEnd = undefined;
+  chapterSync = Promise.resolve();
   readyNarrationSession = 0;
   autoStartSession = allowAuto ? currentSession : 0;
   glassesChapterTitle = '';
@@ -802,8 +815,16 @@ async function openOnGlasses(cursorOrOffset, forceAuto = false) {
       mode: current.readingMode === 'page' ? readerMode.page : readerMode.scroll,
       pageIntervalSeconds: current.pageIntervalSeconds ?? 10,
     }));
+    if (session !== currentSession) return;
     await syncChapter(true);
+    if (session !== currentSession) return;
     await syncGlassesDisplay();
+    if (session !== currentSession) return;
+    if (currentChapters.length > 1) {
+      // Older glasses retain the original 12-byte progress message.
+      void gm.plugin.sendMessage(READER_CHANNEL, encodeControl(session, readerControl.progressRange, 1))
+        .catch(() => {});
+    }
     setStatus(connected ? 'Reading session sent. Waiting for the glasses to request text…' : 'Reading session sent. Waiting for the device to connect.');
   } catch (error) {
     autoStartSession = 0;
@@ -1046,12 +1067,9 @@ async function handleReaderEvent(message) {
       if (event.playing || event.offset !== currentOffset)
         narrator.stop('Glasses reading position changed. Start narration again to follow it.');
     }
-    currentOffset = Math.min(event.offset, Math.max(0, current.textBytes - 1));
-    playing = event.playing;
     current.fontMode = event.fontMode;
-    renderReader();
-    scheduleSave();
-    await syncChapter();
+    await applyReaderPosition(event.offset, event.endOffset, event.playing);
+    if (event.session !== currentSession) return;
     tryAutoNarration();
     if (openingImage && event.session === currentSession) {
       const request = openingImage;
@@ -1094,6 +1112,15 @@ async function handleReaderEvent(message) {
   });
 }
 
+function applyReaderPosition(offset, endOffset, isPlaying) {
+  currentOffset = Math.min(offset, Math.max(0, current.textBytes - 1));
+  visibleEnd = endOffset;
+  playing = isPlaying;
+  renderReader();
+  scheduleSave();
+  return syncChapter();
+}
+
 function clearImageWaiter() {
   if (!imageStatusWaiter) return;
   clearTimeout(imageStatusWaiter.timer);
@@ -1123,6 +1150,12 @@ function chapterLabel(chapter) {
   return !chapter || chapter.generatedTitle ? t('Full Text') : chapter.title;
 }
 
+// A heading can appear halfway down a page. Use the last visible byte for
+// titles only; progress, resuming and bookmarks still refer to the first line.
+function chapterDisplayOffset() {
+  return visibleEnd > currentOffset && visibleEnd <= current.textBytes ? visibleEnd - 1 : currentOffset;
+}
+
 function chapterTitleAt(offset) {
   if (currentChapters.length === 0) return '';
   const index = chapterIndexAt(currentChapters, offset);
@@ -1131,16 +1164,19 @@ function chapterTitleAt(offset) {
   return !chapter || chapter.generatedTitle ? '' : chapter.title;
 }
 
-async function syncChapter(force = false) {
+function syncChapter(force = false) {
   if (!gm || !currentSession) return;
-  const chapterTitle = chapterTitleAt(currentOffset);
-  if (!force && chapterTitle === glassesChapterTitle) return;
-  try {
-    await gm.plugin.sendMessage(READER_CHANNEL, encodeChapter(currentSession, chapterTitle));
-    glassesChapterTitle = chapterTitle;
-  } catch (error) {
-    setStatus(`Chapter sync failed: ${error.message}`, true);
-  }
+  const session = currentSession;
+  chapterSync = chapterSync.then(async () => {
+    if (session !== currentSession) return;
+    const title = chapterTitleAt(chapterDisplayOffset());
+    if (!force && title === glassesChapterTitle) return;
+    await gm.plugin.sendMessage(READER_CHANNEL, encodeChapter(session, title));
+    if (session === currentSession) glassesChapterTitle = title;
+  }).catch(error => {
+    if (session === currentSession) setStatus(`Chapter sync failed: ${error.message}`, true);
+  });
+  return chapterSync;
 }
 
 function bookmarkLabel(bookmark) {
@@ -1169,7 +1205,7 @@ async function deleteBookmark(bookmark, row) {
 
 function updateDirectoryPosition() {
   if (!dialog.open || dialogKind !== 'directory') return;
-  const index = chapterIndexAt(currentChapters, narrationBusy ? narrationOffset : currentOffset);
+  const index = chapterIndexAt(currentChapters, narrationBusy ? narrationOffset : chapterDisplayOffset());
   if (index === directoryIndex) return;
   dialogList.children[directoryIndex]?.removeAttribute('aria-current');
   dialogList.children[index]?.setAttribute('aria-current', 'location');
@@ -1347,10 +1383,15 @@ fontMode.addEventListener('change', async () => {
 
 readingMode.addEventListener('change', async () => {
   if (!current) return;
+  const session = currentSession;
   current.readingMode = readingMode.value === 'page' ? 'page' : 'scroll';
+  ensureScrollDisplay();
   await database.putMetadata({ ...current, updatedAt: Date.now() });
+  if (!current || session !== currentSession) return;
   await sendControl(readerControl.setMode,
     current.readingMode === 'page' ? readerMode.page : readerMode.scroll);
+  if (!current || session !== currentSession) return;
+  if (current.readingMode === 'scroll') void syncGlassesDisplay();
   renderReader();
 });
 
