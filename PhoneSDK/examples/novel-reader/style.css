@@ -130,6 +130,8 @@ summary::after, .reader-select::after {
 .connected { color: var(--ink); }
 .library-body { margin-top: 12px; }
 #import-button, #push-to-glasses { width: 100%; }
+#import-status { margin-top: 8px; text-align: start; }
+#import-status.error { color: #b32c20; font-size: 14px; }
 #user-guide, .dialog-heading button { background: transparent; padding: 0 4px; font-size: 13px; }
 .book-list, .reader-picker-list, .dialog-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
 .book-list { max-height: 40vh; overflow-y: auto; }

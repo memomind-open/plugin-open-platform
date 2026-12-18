@@ -1,6 +1,7 @@
 export const READER_CHANNEL = 0x4e52;
 export const READER_EVENT_CHANNEL = 0x4e53;
 export const PROTOCOL_VERSION = 1;
+export const directoryOp = Object.freeze({ open: 1, page: 2, select: 3, cancel: 4, keepAlive: 5 });
 const MAX_CHAPTER_TITLE_BYTES = 320;
 
 export const readerControl = Object.freeze({
@@ -93,6 +94,53 @@ export function encodeChapter(session, title) {
   return data;
 }
 
+// Directory messages use a per-opening token in addition to the book session.
+export function encodeDirectory({ session, token, active, center, chapters, marked, label }) {
+  const total = chapters.length;
+  if (![session, token, total].every(v => Number.isInteger(v) && v > 0 && v <= 0xffffffff) ||
+      ![active, center].every(v => Number.isInteger(v) && v >= 0 && v < total))
+    throw new RangeError('Invalid directory range');
+  const count = Math.min(total, 15);
+  const first = Math.max(0, Math.min(total - count, center - 7));
+  const data = new Uint8Array(23 + count * 98);
+  const view = new DataView(data.buffer);
+  data.set([PROTOCOL_VERSION, 12]);
+  view.setUint32(2, session);
+  view.setUint32(6, token);
+  view.setUint32(10, total);
+  view.setUint32(14, active);
+  view.setUint32(18, first);
+  data[22] = count;
+  let at = 23;
+  const encoder = new TextEncoder();
+  for (let i = first; i < first + count; ++i) {
+    const text = label(chapters[i]).replace(/[\x00-\x1f]+/gu, ' ').trim() || String(i + 1);
+    const bytes = encoder.encode(text.slice(0, 96));
+    let n = Math.min(96, bytes.length);
+    while (n < bytes.length && (bytes[n] & 0xc0) === 0x80) --n;
+    data[at++] = marked.has(i) ? 1 : 0;
+    data[at++] = n;
+    data.set(bytes.subarray(0, n), at);
+    at += n;
+  }
+  return data.slice(0, at);
+}
+
+// Commit the new session only together with its first text window.
+export function encodeDirectoryJump({ session, token, nextSession, speech, window }) {
+  if (![session, token, nextSession].every(v => Number.isInteger(v) && v > 0 && v <= 0xffffffff) ||
+      session === nextSession || ![0, 1, 2].includes(speech) || !window.bytes.length || window.bytes.length > 12288)
+    throw new RangeError('Invalid directory jump');
+  const data = new Uint8Array(22 + window.bytes.length);
+  const view = new DataView(data.buffer);
+  data.set([PROTOCOL_VERSION, 13]);
+  view.setUint32(2, session);
+  view.setUint32(6, token);
+  data[10] = speech;
+  data.set(encodeWindow({ session: nextSession, offset: window.byteOffset, final: window.final, bytes: window.bytes }), 11);
+  return data;
+}
+
 export function encodeImageBegin({ session, imageId, width, height, tileCount }) {
   const data = new Uint8Array(16);
   const view = new DataView(data.buffer);
@@ -170,6 +218,10 @@ export function decodeReaderEvent(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const event = bytes[1];
   const session = view.getUint32(2);
+  if (event === 10 && bytes.length === 15 && session && view.getUint32(7) &&
+      Object.values(directoryOp).includes(bytes[6])) {
+    return { type: 'directory', session, op: bytes[6], token: view.getUint32(7), value: view.getUint32(11) };
+  }
   if (event === 9 && bytes.length === 7 && session !== 0 && bytes[6] <= 2) {
     return { type: 'locale', token: session, language: [undefined, 'zh-CN', 'en'][bytes[6]] };
   }

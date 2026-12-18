@@ -191,11 +191,11 @@ typedef struct {
     char text[48];
     int background, opacity;
 } exit_widget_t;
-static exit_widget_t widgets[16];
+static exit_widget_t widgets[32];
 static unsigned widget_count;
 static gm_plugin_lvgl_obj_t *new_widget(gm_plugin_lvgl_obj_t *parent)
 {
-    assert(parent && widget_count < 16);
+    assert(parent && widget_count < sizeof(widgets) / sizeof(widgets[0]));
     exit_widget_t *w = &widgets[widget_count++];
     w->parent = parent;
     w->background = -1;
@@ -300,10 +300,94 @@ static void test_exit(void)
     puts("reader exit: cancellation, busy retry, session ACK, timeout and disconnect passed");
 }
 
+static uint8_t toc_sent[15];
+static gm_plugin_result_t capture_toc(gm_plugin_bt_channel_t channel, const void *data, uint32_t n)
+{
+    const uint8_t *p = data;
+    if (channel == READER_EVENT_CHANNEL && n == sizeof(toc_sent) && p[1] == EVENT_CONTENTS)
+        memcpy(toc_sent, p, n);
+    return t_send_result;
+}
+
+static void test_contents(void)
+{
+    gm_plugin_host_api_t host = { .bt_send=capture_toc, .display_get_info=t_info,
+        .struct_size=sizeof(host), .extension_get=t_discover };
+    novel_reader_t s = { .ui=&t_ui, .host=&host, .libc=&t_libc, .session=7, .connected=1,
+        .total_bytes=512, .active=1, .playing=1, .reading_mode=MODE_PAGE,
+        .page_interval_seconds=10, .display_hidden=1 };
+    assert(create_ui(&s)==GM_PLUGIN_OK);
+    s.page_end[0]=36;
+    primary(&s,GM_PLUGIN_BUTTON_ACTION_TRIPLE,KEYS_PRIMARY);
+    assert(s.toc.open && toc_sent[6]==TOC_OPEN && read_u32(toc_sent+11)==35);
+    uint8_t p[23+15*3]={1,COMMAND_CONTENTS};
+    write_u32(p+2,7); write_u32(p+10,31); write_u32(p+14,13); write_u32(p+18,6);
+    p[22]=15;
+    for (int i=0;i<15;i++) {
+        p[23+3*i]=i==7; p[24+3*i]=1; p[25+3*i]=(uint8_t)('A'+i);
+    }
+    assert(!receive_message(&s,p,sizeof(p)));
+    write_u32(p+6,s.toc.token);
+    assert(!receive_message(&s,p,sizeof(p)-1));
+    assert(receive_message(&s,p,sizeof(p)) && s.toc.selected==13 && s.toc.marked[7]);
+    primary(&s,GM_PLUGIN_BUTTON_ACTION_SINGLE,KEYS_PRIMARY);
+    assert(s.toc.selected==14);
+    primary(&s,GM_PLUGIN_BUTTON_ACTION_DOUBLE,KEYS_PRIMARY);
+    assert(s.toc.selected==13);
+    gm_plugin_input_event_t e = { .struct_size=sizeof(e), .phase=GM_PLUGIN_INPUT_PHASE_MOVE,
+        .key=GM_PLUGIN_INPUT_KEY_REL_WHEEL, .value=-1 };
+    reader_input(&s,&e);
+    assert(s.toc.selected==14 && s.toc.source==KEYS_MOUSE);
+    e.phase=GM_PLUGIN_INPUT_PHASE_DOWN; e.key=GM_PLUGIN_INPUT_KEY_GAMEPAD_R1;
+    reader_input(&s,&e);
+    assert(s.toc.selected==19 && toc_sent[6]==TOC_PAGE && read_u32(toc_sent+11)==19);
+    assert(!receive_message(&s,p,sizeof(p)));
+    write_u32(p+18,12);
+    assert(receive_message(&s,p,sizeof(p)) && s.toc.first==12);
+    t_send_result=GM_PLUGIN_EBUSY;
+    primary(&s,GM_PLUGIN_BUTTON_ACTION_LONG,KEYS_PRIMARY);
+    primary(&s,GM_PLUGIN_BUTTON_ACTION_VERY_LONG,KEYS_PRIMARY);
+    primary(&s,GM_PLUGIN_BUTTON_ACTION_RELEASE,KEYS_PRIMARY);
+    assert(!s.toc.open && !s.exit_sources && s.display_hidden && s.toc.cancel_retries);
+    t_send_result=GM_PLUGIN_OK;
+    on_loop(&s,200);
+    assert(!s.toc.cancel_retries && toc_sent[6]==TOC_CANCEL && s.session==7);
+    e.key=GM_PLUGIN_INPUT_KEY_PREV; e.timestamp_ms=100;
+    reader_input(&s,&e);
+    e.phase=GM_PLUGIN_INPUT_PHASE_UP; e.timestamp_ms=700;
+    reader_input(&s,&e);
+    assert(s.toc.open && s.toc.source==KEYS_PAGER);
+    write_u32(p+18,6); write_u32(p+6,s.toc.token);
+    assert(receive_message(&s,p,sizeof(p)));
+    on_loop(&s,30000);
+    assert(!s.toc.open && s.session==7 && s.page_end[0]==36 && s.playing);
+
+    e.phase=GM_PLUGIN_INPUT_PHASE_DOWN; e.key=GM_PLUGIN_INPUT_KEY_MENU;
+    reader_input(&s,&e);
+    write_u32(p+6,s.toc.token);
+    assert(receive_message(&s,p,sizeof(p)));
+    e.key=GM_PLUGIN_INPUT_KEY_DOWN; reader_input(&s,&e);
+    e.key=GM_PLUGIN_INPUT_KEY_GAMEPAD_A; reader_input(&s,&e);
+    assert(toc_sent[6]==TOC_SELECT && read_u32(toc_sent+11)==14 && s.session==7);
+    uint8_t jump[25]={1,COMMAND_JUMP};
+    write_u32(jump+2,7); write_u32(jump+6,s.toc.token);
+    jump[10]=2; jump[11]=1; jump[12]=COMMAND_WINDOW;
+    write_u32(jump+13,8); write_u32(jump+17,509);
+    memcpy(jump+22,"abc",3);
+    assert(!receive_message(&s,jump,sizeof(jump)) && s.session==7 && s.toc.open);
+    jump[21]=1;
+    assert(receive_message(&s,jump,sizeof(jump)));
+    assert(!s.toc.open && s.session==8 && s.narration_state==2 && !s.playing);
+    assert(s.display_hidden && visible_offset(&s)==509);
+    assert(!receive_message(&s,jump,sizeof(jump)));
+    puts("reader contents: keys, wheel, pager, cache, busy cancel, timeout and chapter jump passed");
+}
+
 int main(void)
 {
     assert(existing_reader_tests()==0);
     test_exit_panel();
+    test_contents();
     test_exit();
     test_header_notices();
     test_scroll_after_narration();

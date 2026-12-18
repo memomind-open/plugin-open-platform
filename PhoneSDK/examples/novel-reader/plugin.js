@@ -31,6 +31,7 @@ import {
   readerMode,
 } from './reader-protocol.js';
 import { ReaderStorage } from './reader-storage.js';
+import { createGlassesDirectory } from './reader-directory.js';
 import { rgbaToGray4 } from './reader-image.js';
 import {
   NOVEL_INDEX_VERSION,
@@ -52,6 +53,7 @@ const element = (selector) => document.querySelector(selector);
 const refreshStaticLanguage = localizeStatic();
 refreshStaticLanguage();
 const importButton = element('#import-button');
+const importStatus = element('#import-status');
 const fileImportHint = element('#file-import-hint');
 const encodingSelect = element('#encoding');
 const bridgeState = element('#bridge-state');
@@ -116,7 +118,7 @@ let imageGeneration = 0;
 let openingImage;
 let speechAllowed = false;
 let narrationBusy = false;
-let lastStatus, lastNarrationReport, lastUsage;
+let lastStatus, lastImportMessage, lastNarrationReport, lastUsage;
 let narrationPageEnd;
 const VOICE_STORAGE_KEY = 'novel-reader.narration-voice.v1';
 let voicePreference = '', voiceReady = false, voiceDisposed = false;
@@ -236,6 +238,30 @@ function reportNarration({ state, message, offset, text, loading = false }) {
   element('#speech-stop').disabled = !['playing', 'paused'].includes(state);
 }
 let narrator = createNarrator(edgeSpeech.env, reportNarration);
+let callActive = false;
+const glassesDirectory = createGlassesDirectory({
+  snapshot: () => ({ session: currentSession, chapters: currentChapters, bookmarks: current?.bookmarks ?? [],
+    narrator, spokenOffset: narrationOffset }),
+  send: data => gm.plugin.sendMessage(READER_CHANNEL, data),
+  load: chapter => readWindow(chapter.sourceOffset, chapter.byteOffset, GLASSES_WINDOW_BYTES),
+  label: chapterLabel, newSession,
+  canResume: () => !voiceDisposed && !callActive && speechAllowed && connected && bridgeReady && current?.readingMode === 'page',
+  onError: error => setStatus(`Chapter sync failed: ${error.message}`, true),
+  commit({ nextSession, speech, window }) {
+    narrator.stop();
+    cancelImageTransfers();
+    currentSession = nextSession;
+    autoStartSession = readyNarrationSession = manualGuideSession = 0;
+    currentOffset = window.byteOffset;
+    visibleEnd = undefined;
+    chapterSync = Promise.resolve();
+    glassesChapterTitle = '';
+    cacheWindow(window);
+    void syncChapter(true);
+    if (speech) prepareNarration(currentOffset, speech === 2);
+    else void syncNarrationState(currentSession, 'idle');
+  },
+});
 const audioStartDialog = element('#audio-start-dialog');
 element('#audio-start-enable').addEventListener('click', () => {
   if (voiceDisposed || !speechAllowed || document.hidden) return;
@@ -398,7 +424,7 @@ async function restoreVoice() {
   }
 }
 element('#speech-pause').addEventListener('click', () => {
-  if (!speechAllowed) return;
+  if (!speechAllowed || glassesDirectory.active) return;
   callRecovery.cancel();
   if (speechEngine === 'edge' && narrator.state === 'paused') edgeSpeech.unlock();
   if (narrator.state === 'paused') narrator.resume(); else narrator.pause();
@@ -422,6 +448,10 @@ function startNarration(startOffset = currentOffset, freshOutput = false) {
     element('#narration-status').textContent = t('Narration is available only in Page Turn mode.');
     return;
   }
+  if (glassesDirectory.active) return;
+  prepareNarration(startOffset, false, freshOutput);
+}
+function prepareNarration(startOffset, paused, freshOutput = false) {
   autoStartSession = 0;
   if (!connected || !bridgeReady || !currentSession) {
     element('#narration-status').textContent = t('Connect the glasses and send the book before starting follow-along.');
@@ -436,7 +466,7 @@ function startNarration(startOffset = currentOffset, freshOutput = false) {
     element('#narration-status').textContent = t('Wait for the current text to load, then retry.');
     return;
   }
-  if (speechEngine === 'edge') {
+  if (!paused && speechEngine === 'edge') {
     if (freshOutput) edgeSpeech.invalidateOutput();
     edgeSpeech.unlock();
   }
@@ -483,7 +513,7 @@ function startNarration(startOffset = currentOffset, freshOutput = false) {
   const disposeSource = source.dispose;
   source.dispose = () => { follower.dispose(); audioFollowOffsets.clear(); disposeSource(); };
   source.onSpeechFailure = () => void resumePageTurns(session, narrator);
-  narrator.start(source, startOffset);
+  narrator.start(source, startOffset, paused);
 }
 
 async function resumePageTurns(session, owner) {
@@ -521,6 +551,17 @@ function setStatus(message, isError = false) {
   lastStatus = { message, isError };
   status.textContent = t(message);
   status.classList.toggle('error', isError);
+}
+
+function setImportStatus(message = '', isError = false) {
+  lastImportMessage = message;
+  importStatus.hidden = !message;
+  importStatus.textContent = t(message);
+  importStatus.classList.toggle('error', isError);
+  if (isError) {
+    element('#library').open = true;
+    importStatus.scrollIntoView({ block: 'nearest' });
+  }
 }
 
 function formatSize(bytes) {
@@ -642,7 +683,8 @@ async function openGuide(fileId) {
   catch (error) { setStatus(`Could not open the user guide: ${error.message}`, true); }
 }
 
-async function openBook(fileId, { requestedEncoding, readGuide = false } = {}) {
+async function openBook(fileId, { requestedEncoding, readGuide = false, reportIndex = setStatus } = {}) {
+  glassesDirectory.close();
   autoStartSession = 0;
   narrator.stop();
   if (readGuide && current) {
@@ -666,13 +708,13 @@ async function openBook(fileId, { requestedEncoding, readGuide = false } = {}) {
       !Array.isArray(novelIndex.epubImages))) ||
     (format === 'pdf' && !novelIndex.chapters?.every(page => Number.isInteger(page.pdfPage)));
   if (needsIndex) {
-    setStatus(`Indexing ${format.toUpperCase()} "${loaded.meta.title}" from the binary stream…`);
+    reportIndex(`Indexing ${format.toUpperCase()} "${loaded.meta.title}" from the binary stream…`);
     let shownProgress = -1;
     const reportProgress = (loadedBytes, totalBytes) => {
       const percent = Math.floor(loadedBytes / Math.max(1, totalBytes) * 100);
       if (percent >= shownProgress + 10) {
         shownProgress = percent;
-        setStatus(`Indexing "${loaded.meta.title}": ${percent}%`);
+        reportIndex(`Indexing "${loaded.meta.title}": ${percent}%`);
       }
     };
     const result = format === 'pdf'
@@ -718,6 +760,7 @@ async function openBook(fileId, { requestedEncoding, readGuide = false } = {}) {
   if (index >= 0) books[index] = current;
   renderReader();
   renderLibrary();
+  setImportStatus();
   element('#library').open = false;
   const illustrationCount = current.format === 'epub' ? t(` and ${current.epubImages.length} illustrations`) : '';
   setStatus(`Opened "${current.title}" with ${currentChapters.length} contents entries${illustrationCount}.`);
@@ -725,13 +768,14 @@ async function openBook(fileId, { requestedEncoding, readGuide = false } = {}) {
 }
 
 async function importNovel() {
-  if (!database) return;
+  if (!database || importButton.disabled) return;
+  importButton.disabled = true;
   let importedFile;
   try {
-    setStatus('Opening the app file picker…');
+    setImportStatus('Opening the app file picker…');
     const picked = await database.pickBook();
     if (!picked) {
-      setStatus('Import cancelled.');
+      setImportStatus();
       return;
     }
     const { file, duplicate } = picked;
@@ -740,7 +784,7 @@ async function importNovel() {
     const requestedEncoding = duplicate || /\.(?:epub|pdf)$/iu.test(file.name) || ['epub', 'pdf'].includes(file.extension)
       ? undefined
       : encodingSelect.value;
-    await openBook(file.fileId, { requestedEncoding });
+    await openBook(file.fileId, { requestedEncoding, reportIndex: setImportStatus });
     if (duplicate) {
       setStatus(`"${current.title}" is already in the library. Opened the existing copy.`);
     } else {
@@ -751,9 +795,11 @@ async function importNovel() {
         : `TXT imported successfully. Detected encoding: ${current.encoding}.`);
     }
   } catch (error) {
+    setImportStatus(`Import failed: ${error.message}`, true);
     if (importedFile?.fileId) await database.deleteBook(importedFile.fileId).catch(() => undefined);
     await reloadBooks().catch(() => undefined);
-    setStatus(`Import failed: ${error.message}`, true);
+  } finally {
+    importButton.disabled = false;
   }
 }
 
@@ -809,13 +855,17 @@ function cursorAt(offset) {
   return { offset: chapter.byteOffset, sourceOffset: chapter.sourceOffset, windowOffset: chapter.byteOffset };
 }
 
-async function loadWindow(sourceOffset, byteOffset, maxBytes = GLASSES_WINDOW_BYTES) {
+async function readWindow(sourceOffset, byteOffset, maxBytes) {
   const loaded = current.format === 'pdf'
     ? await readPdfWindow(database, currentFile, current, byteOffset, maxBytes)
     : current.format === 'epub'
     ? await readEpubWindow(database, currentFile, current, byteOffset, maxBytes)
     : await readNovelWindow(database, currentFile, current.encoding, sourceOffset, maxBytes);
-  const entry = { ...loaded, byteOffset };
+  return { ...loaded, byteOffset };
+}
+
+async function loadWindow(sourceOffset, byteOffset, maxBytes = GLASSES_WINDOW_BYTES) {
+  const entry = await readWindow(sourceOffset, byteOffset, maxBytes);
   cacheWindow(entry);
   return entry;
 }
@@ -829,6 +879,7 @@ function cacheWindow(entry) {
 
 async function openOnGlasses(cursorOrOffset, forceAuto = false, readGuide = false) {
   if (voiceDisposed) return;
+  glassesDirectory.close();
   const allowAuto = autoNarration && (forceAuto || narrator.state !== 'paused');
   narrator.stop('Reading position changed. Start narration from the new position.');
   if (!currentFile || !bridgeReady) {
@@ -888,6 +939,7 @@ async function sendTextWindow(request) {
         ...(await (current.format === 'pdf' ? readPdfWindow : readEpubWindow)(database, currentFile, current, start, requested)),
         byteOffset: start,
       };
+      if (request.session !== currentSession) return;
       cacheWindow(activeWindow);
     }
     await gm.plugin.sendMessage(READER_CHANNEL, encodeWindow({
@@ -903,11 +955,13 @@ async function sendTextWindow(request) {
     const previous = windowCache.find((entry) => !entry.final &&
       entry.byteOffset + entry.bytes.length === start);
     if (!previous) throw new Error('The requested reading cursor is no longer available');
-    activeWindow = await loadWindow(
+    activeWindow = await readWindow(
       previous.sourceOffset + previous.sourceLength,
       previous.byteOffset + previous.bytes.length,
       requested,
     );
+    if (request.session !== currentSession) return;
+    cacheWindow(activeWindow);
   }
   const span = await readNovelWindowSpan(
     database,
@@ -917,6 +971,7 @@ async function sendTextWindow(request) {
     start,
     requested,
   );
+  if (request.session !== currentSession) return;
   for (const loadedWindow of span.loadedWindows) cacheWindow(loadedWindow);
   if (span.bytes.length === 0) return;
   await gm.plugin.sendMessage(READER_CHANNEL, encodeWindow({
@@ -1099,8 +1154,14 @@ async function handleReaderEvent(message) {
     element('#reader-ended').hidden = false;
     return;
   }
+  glassesDirectory.accept(event);
   if (event.session !== currentSession) return;
+  if (event.type === 'directory') {
+    if (connected && current && !voiceDisposed) await glassesDirectory.handle(event);
+    return;
+  }
   if (event.type === 'callUi') {
+    callActive = event.active;
     callRecovery.changed(event.active, event.session, narrator, speechEngine === 'edge' ? edgeSpeech : null);
     return;
   }
@@ -1122,6 +1183,7 @@ async function handleReaderEvent(message) {
     return;
   }
   if (event.type === 'progress') {
+    if (glassesDirectory.active) return;
     readyNarrationSession = event.session;
     if (narrator.active) {
       if (follow.pending || (!event.playing && audioFollowOffsets.has(event.offset))) return;
@@ -1399,6 +1461,7 @@ async function removeCurrentBook(button) {
     }
     if (current?.fileId === book.fileId) {
       const session = currentSession;
+      glassesDirectory.close();
       narrator.stop();
       cancelImageTransfers();
       clearTimeout(saveTimer);
@@ -1508,6 +1571,8 @@ async function initializeBridge() {
       if (voiceDisposed) return;
       connected = event.connected === true;
       if (!connected) {
+        glassesDirectory.close();
+        callActive = false;
         localeSync.reset();
         callRecovery.cancel();
         cancelImageTransfers();
@@ -1568,6 +1633,7 @@ function refreshLanguage() {
     ? (connected ? 'Glasses Connected' : 'Glasses Disconnected')
     : 'Connection Timed Out · Retry');
   if (lastStatus) status.textContent = t(lastStatus.message);
+  if (lastImportMessage) importStatus.textContent = t(lastImportMessage);
   if (lastUsage) fileImportHint.textContent = t(lastUsage);
   if (lastNarrationReport) {
     const { state, message, offset } = lastNarrationReport;
@@ -1585,6 +1651,7 @@ window.addEventListener('pagehide', () => eyeballCleanup());
 function eyeballCleanup(closeToken = currentSession) {
   if (voiceDisposed) return;
   voiceDisposed = true;
+  glassesDirectory.close();
   autoStartSession = readyNarrationSession = 0;
   bridgeReady = false;
   speechAllowed = false;

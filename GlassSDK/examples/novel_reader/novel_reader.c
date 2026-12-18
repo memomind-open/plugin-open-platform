@@ -2,6 +2,7 @@
 
 #include "gm_plugin_lvgl_api.h"
 #include "gm_plugin_libc.h"
+#include "gm_plugin_input.h"
 
 static example_call_ui_t s_call_ui;
 
@@ -20,6 +21,8 @@ static example_call_ui_t s_call_ui;
 #define COMMAND_PEEK_PAGE 9U
 #define COMMAND_HIGHLIGHT 10U /* gm.novel-reader 1.8: UTF-8 [start,end), see README. */
 #define COMMAND_WATCH_LOCALE 11U
+#define COMMAND_CONTENTS 12U
+#define COMMAND_JUMP 13U
 
 #define EVENT_NEED_WINDOW 1U
 #define EVENT_PROGRESS 2U
@@ -30,6 +33,7 @@ static example_call_ui_t s_call_ui;
 #define EVENT_PAGE_PREVIEW 7U
 #define EVENT_CALL_UI 8U
 #define EVENT_LOCALE 9U
+#define EVENT_CONTENTS 10U
 
 #define LOCALE_UNAVAILABLE 0U
 #define LOCALE_CHINESE 1U
@@ -98,10 +102,36 @@ static example_call_ui_t s_call_ui;
 
 typedef enum { ICON_NONE, ICON_PLAY, ICON_PAUSE, ICON_BOOKMARK } reader_icon_t;
 
+#define TOC_ROWS 5U
+#define TOC_CACHE 15U
+#define TOC_TITLE 96U
+typedef enum { TOC_OPEN = 1, TOC_PAGE, TOC_SELECT, TOC_CANCEL, TOC_KEEP } toc_op_t;
+typedef enum { KEYS_PRIMARY, KEYS_NAV, KEYS_MOUSE, KEYS_PAD, KEYS_PAGER } key_source_t;
+typedef struct {
+    gm_plugin_lvgl_obj_t *panel, *heading, *counter, *hint, *cursor, *dot;
+    gm_plugin_lvgl_obj_t *titles[TOC_ROWS], *marks[TOC_ROWS];
+    uint32_t token, total, current, selected, first, requested;
+    uint32_t idle_ms, pending_ms, keep_ms, error_ms, cancel_delay;
+    uint8_t count, pending, cancel_retries;
+    bool open, marked[TOC_CACHE];
+    key_source_t source;
+    char labels[TOC_CACHE][TOC_TITLE + 1];
+} contents_t;
+
+typedef struct {
+    uint32_t mouse_ms, held_ms, held_since;
+    uint8_t held_key;
+    int8_t hat_x, hat_y;
+    bool suppress_hold;
+} reader_keys_t;
+
 typedef struct {
     const gm_plugin_host_api_t *host;
     const gm_plugin_lvgl_api_t *ui;
     const gm_plugin_libc_extension_api_t *libc;
+    const gm_plugin_input_extension_api_t *input;
+    reader_keys_t keys;
+    contents_t toc;
     gm_plugin_lvgl_obj_t *root;
     gm_plugin_lvgl_obj_t *viewport;
     gm_plugin_lvgl_obj_t *chapter_label;
@@ -184,6 +214,9 @@ typedef struct {
 } novel_reader_t;
 
 static novel_reader_t reader;
+static void toc_hide(novel_reader_t *self);
+static void subscribe_reader_input(novel_reader_t *self);
+static void input_tick(novel_reader_t *self, uint32_t elapsed);
 
 static uint8_t read_locale(novel_reader_t *self)
 {
@@ -460,7 +493,7 @@ static gm_plugin_result_t draw_image_tile(novel_reader_t *self,
 {
     gm_plugin_framebuffer_surface_t surface;
     /* Consume and acknowledge valid tiles while yielding the display. */
-    if (s_call_ui.active || self->display_hidden || self->exit_sources) return GM_PLUGIN_OK;
+    if (s_call_ui.active || self->display_hidden || self->exit_sources || self->toc.open) return GM_PLUGIN_OK;
     uint16_t next_y = y;
     uint16_t end_y = (uint16_t)(y + height);
     while (next_y < end_y) {
@@ -862,6 +895,9 @@ static void previous_page(novel_reader_t *self)
 
 static void reset_private_data(novel_reader_t *self)
 {
+    toc_hide(self);
+    self->toc.cancel_retries = 0;
+    self->libc->memset(&self->keys, 0, sizeof(self->keys));
     clear_highlight(self);
     self->progress_range = 0U;
     self->narration_state = 0U;
@@ -1324,6 +1360,9 @@ static bool handle_peek_page(novel_reader_t *self, const uint8_t *data, uint32_t
     return true;
 }
 
+static void style_black_panel(novel_reader_t *self, gm_plugin_lvgl_obj_t *panel);
+#include "reader_contents.h"
+
 static bool receive_message(novel_reader_t *self, const uint8_t *data,
                             uint32_t length)
 {
@@ -1341,7 +1380,9 @@ static bool receive_message(novel_reader_t *self, const uint8_t *data,
     case COMMAND_CHAPTER: return handle_chapter(self, data, length);
     case COMMAND_IMAGE_BEGIN: return handle_image_begin(self, data, length);
     case COMMAND_IMAGE_TILE: return handle_image_tile(self, data, length);
-    case COMMAND_FOLLOW: return handle_follow(self, data, length);
+    case COMMAND_FOLLOW: return !self->toc.open && handle_follow(self, data, length);
+    case COMMAND_CONTENTS: return toc_receive(self, data, length);
+    case COMMAND_JUMP: return toc_jump(self, data, length);
     case COMMAND_PEEK_PAGE: return handle_peek_page(self, data, length);
     case COMMAND_HIGHLIGHT: return handle_highlight(self, data, length);
     case COMMAND_WATCH_LOCALE:
@@ -1421,6 +1462,7 @@ static gm_plugin_result_t create_ui(novel_reader_t *self)
     self->page[1] = self->ui->label_create(self->viewport);
     self->icon[0] = self->ui->line_create(self->root);
     self->icon[1] = self->ui->line_create(self->root);
+    if (!toc_create(self)) return GM_PLUGIN_ENOMEM;
     /* Last child covers the complete reader without changing its visibility flags. */
     self->exit_panel = self->ui->obj_create(self->root);
     if (!self->exit_panel) return GM_PLUGIN_ENOMEM;
@@ -1517,7 +1559,10 @@ static gm_plugin_result_t on_start(void *opaque)
     self->session = 0U;
     self->exit_token = 0U;
     self->exit_sources = 0U;
-    return create_ui(self);
+    gm_plugin_result_t result = create_ui(self);
+    if (result == GM_PLUGIN_OK) subscribe_reader_input(self);
+    else example_call_ui_stop(&s_call_ui);
+    return result;
 }
 
 static void on_loop(void *opaque, uint32_t elapsed_ms)
@@ -1539,7 +1584,22 @@ static void on_loop(void *opaque, uint32_t elapsed_ms)
     self->locale_elapsed += elapsed_ms > 1000U ? 1000U : elapsed_ms;
     if (self->locale_elapsed >= 1000U) {
         self->locale_elapsed = 0U;
+        uint8_t language = self->chinese;
         sync_locale(self);
+        if (self->toc.open && language != self->chinese) toc_render(self);
+    }
+    if (s_call_ui.active) self->libc->memset(&self->keys, 0, sizeof(self->keys));
+    else input_tick(self, elapsed_ms);
+    if (self->toc.open) {
+        toc_tick(self, elapsed_ms);
+        return;
+    }
+    if (self->toc.cancel_retries) {
+        if (elapsed_ms >= self->toc.cancel_delay) {
+            self->toc.cancel_delay = 200;
+            --self->toc.cancel_retries;
+            if (toc_send(self, TOC_CANCEL, 0)) self->toc.cancel_retries = 0;
+        } else self->toc.cancel_delay -= elapsed_ms;
     }
     if (!s_call_ui.active && !self->display_hidden && !self->exit_sources && self->narration_state == 0U &&
         s_call_ui.redraw_pending) {
@@ -1621,14 +1681,19 @@ static void on_loop(void *opaque, uint32_t elapsed_ms)
     }
 }
 
-static bool handle_button(novel_reader_t *self,
-                          const gm_plugin_event_t *event)
+static bool reader_button(novel_reader_t *self, gm_plugin_button_t button,
+                          gm_plugin_button_action_t action, key_source_t source)
 {
-    gm_plugin_button_t button = event->data.button.button;
-    gm_plugin_button_action_t action = event->data.button.action;
-    if (self->exit_token) return true;
+    if (self->exit_token || s_call_ui.active) return true;
+    if (button == GM_PLUGIN_BUTTON_PRIMARY && self->keys.suppress_hold) {
+        if (action == GM_PLUGIN_BUTTON_ACTION_LONG || action == GM_PLUGIN_BUTTON_ACTION_VERY_LONG) return true;
+        self->keys.suppress_hold = false;
+    }
+    if (self->toc.open) return toc_button(self, button, action, source);
     if (button == GM_PLUGIN_BUTTON_PRIMARY) {
-        if (action == GM_PLUGIN_BUTTON_ACTION_SINGLE) {
+        if (action == GM_PLUGIN_BUTTON_ACTION_TRIPLE) {
+            if (!self->exit_sources) toc_open(self, source);
+        } else if (action == GM_PLUGIN_BUTTON_ACTION_SINGLE) {
             if (self->narration_state != 0U) {
                 send_action(self, ACTION_TOGGLE_NARRATION);
                 return true; /* Phone acknowledges with NARRATION_STATE. */
@@ -1674,6 +1739,14 @@ static bool handle_button(novel_reader_t *self,
     return true;
 }
 
+static bool handle_button(novel_reader_t *self, const gm_plugin_event_t *event)
+{
+    return reader_button(self, event->data.button.button, event->data.button.action,
+                         event->data.button.button == GM_PLUGIN_BUTTON_PRIMARY ? KEYS_PRIMARY : KEYS_NAV);
+}
+
+#include "reader_input.h"
+
 static bool on_event(void *opaque, const gm_plugin_event_t *event)
 {
     novel_reader_t *self = opaque;
@@ -1702,6 +1775,7 @@ static bool on_event(void *opaque, const gm_plugin_event_t *event)
 static void on_suspend(void *opaque)
 {
     novel_reader_t *self = opaque;
+    unsubscribe_reader_input(self);
     self->ui->obj_add_flag(self->exit_panel, GM_PLUGIN_LVGL_FLAG_HIDDEN);
     self->exit_sources = 0U;
     self->exit_token = 0U;
@@ -1713,6 +1787,7 @@ static void on_suspend(void *opaque)
 static void on_resume(void *opaque)
 {
     novel_reader_t *self = opaque;
+    subscribe_reader_input(self);
     self->ui->label_set_text(self->footer, "");
 }
 
@@ -1720,6 +1795,7 @@ static void on_stop(void *opaque)
 {
     example_call_ui_stop(&s_call_ui);
     novel_reader_t *self = opaque;
+    unsubscribe_reader_input(self);
     self->locale_watch = 0U;
     self->exit_token = 0U;
     reset_private_data(self);
@@ -1727,6 +1803,7 @@ static void on_stop(void *opaque)
     self->total_bytes = 0U;
     self->exit_sources = 0U;
     if (self->root != 0) self->ui->obj_clean(self->root);
+    self->libc->memset(&self->toc, 0, sizeof(self->toc));
     self->root = 0;
     self->viewport = 0;
     self->chapter_label = 0;
