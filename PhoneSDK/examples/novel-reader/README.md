@@ -2,6 +2,21 @@
 
 # Smart Reader Web plugin
 
+## Browse chapters on glasses (0.4.54 / glasses v32)
+
+Pair with Smart Reader v32 (gm.novel-reader 1.13). Triple-click on compatible
+firmware to browse the current book without moving the saved reading position.
+The initial selection follows the spoken text during narration or the visible
+chapter otherwise. Bookmarks are grouped by chapter. The phone sends a sliding
+window of up to 15 titles, not the complete index. The [glasses controls and
+wire format](../../../GlassSDK/examples/novel_reader/README.md) also cover HOGP.
+
+Cancel or wait 30 seconds to return. After a selection, the phone commits the
+new reading session only on a matching progress, window or image request from
+the glasses. A paused voice stays paused without requesting speech for the new
+chapter; a stopped voice stays stopped. The phone expires abandoned menus after
+40 seconds without a refresh. A disconnect closes the menu without restarting audio.
+
 ## Manual guide playback and speech fallback (0.4.52 / glasses v31)
 
 Opening either built-in guide starts at the first line in Page Turn mode.
@@ -413,8 +428,10 @@ or delete individual saved positions. Deleting a bookmark updates that book's
 metadata immediately without changing the current reading position.
 
 EPUB support intentionally targets reflowable EPUB2/EPUB3 books. It supports
-UTF-8 XHTML content plus JPEG and PNG `<img>` resources. Fixed-layout books,
-DRM/encrypted resources, ZIP64 archives, SVG illustrations, animated images,
+UTF-8 XHTML content plus JPEG and PNG `<img>` resources. As of 0.4.53, books
+with only Adobe or IDPF font obfuscation can be read using device fonts.
+Embedded fonts are ignored, not decrypted. Fixed-layout books, DRM-protected
+content, ZIP64 archives, SVG illustrations, animated images,
 CSS background images, audio and video are rejected or omitted. Illustration
 pages use the saved page-turn interval even while surrounding text is in
 continuous scroll mode.

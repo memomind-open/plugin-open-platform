@@ -19,6 +19,9 @@ export const GUIDES = [
 第四章 眼镜按键
 　　单击主按键：朗读中或朗读暂停时，暂停或继续朗读；没有开启朗读时，暂停或继续自动滚动、自动翻页。
 双击主按键：保存当前位置为书签，需要手机连接并正常运行插件。
+三击主按键打开目录。单击向下选，双击向上选，三击从选中章节开头阅读。圆点表示当前章节，书签图标表示该章有书签。
+在目录中长按可返回原处，30 秒不操作也会自动返回。浏览目录时朗读会暂停，返回后按原来的状态继续。
+也可以用鼠标中键、手柄 Y 键或键盘菜单键打开目录，再按屏幕下方的提示操作。三击和外接按键需要眼镜固件支持。
 长按主按键：出现退出倒计时后继续按住，倒计时结束即退出；倒计时未结束时松开，可取消退出。
 如果配件和宿主支持方向键、滚轮或翻页键：上键、向上滚动向上移动一行，在当前页顶部时返回上一页；下键、向下滚动向下移动一行；上一页、下一页键按页移动。
 左键、右键：请求手机跳到上一个、下一个目录条目。
@@ -49,6 +52,9 @@ To listen without text on your glasses, turn off glasses display. Audio will con
 Chapter 4 Glasses buttons
 　　Primary single click: pause or continue narration when narration is active or paused; otherwise pause or resume automatic scrolling or page turns.
 Primary double click: save a bookmark at the current position. The phone must be connected with the plugin running.
+Triple-click to open Contents. Click once to move down, twice to move up, and three times to open the selected chapter from the beginning. A dot marks the current chapter, and a bookmark marks a chapter with saved positions.
+Hold to return to your place, or wait 30 seconds. Narration pauses while browsing and resumes only if it was playing before.
+You can also open Contents with the middle mouse button, gamepad Y or the keyboard Menu key. Follow the hints at the bottom. Triple-click and accessory controls require compatible glasses firmware.
 Primary long press: keep holding after the exit countdown appears to exit when it finishes. Release before it finishes to cancel exit.
 When supported by the accessory and host mapping, Up / Scroll Up moves up one line, or returns to the previous page at the top; Down / Scroll Down moves down one line. Page Up / Page Down moves one page.
 Left / Right requests the previous / next contents entry from the phone.

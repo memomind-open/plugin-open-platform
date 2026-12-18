@@ -16,10 +16,11 @@
             Library
           </summary>
           <div class="panel library-body">
-            <button id="import-button" class="primary" type="button" aria-describedby="file-import-hint" disabled>
+            <button id="import-button" class="primary" type="button" aria-describedby="import-status file-import-hint" disabled>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
               Import TXT / EPUB / PDF
             </button>
+            <p id="import-status" class="status" role="status" aria-live="polite" hidden></p>
             <div class="setting">
               <label for="encoding">TXT Encoding</label>
               <select id="encoding">

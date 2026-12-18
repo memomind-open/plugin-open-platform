@@ -6,6 +6,11 @@ const EPUB_IMAGE_MARKER_SUFFIX = '\x1e\n';
 const MAX_DIRECTORY_BYTES = 4 * 1024 * 1024;
 const MAX_DOCUMENT_BYTES = 16 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
+const FONT_OBFUSCATION = new Set(['http://ns.adobe.com/pdf/enc#RC', 'http://www.idpf.org/2008/embedding']);
+const FONT_TYPES = new Set([
+  'font/ttf', 'font/otf', 'font/woff', 'font/woff2', 'application/font-sfnt', 'application/font-woff',
+  'application/vnd.ms-opentype', 'application/x-font-truetype', 'application/x-font-ttf', 'application/x-font-opentype',
+]);
 const SECTION_CACHE_LIMIT = 4;
 const archiveCache = new Map();
 const sectionCache = new Map();
@@ -15,9 +20,6 @@ const textDecoder = new TextDecoder('utf-8', { fatal: true });
 export async function indexPersistentEpub(storage, file, onProgress = () => {}) {
   requirePersistentFile(storage, file);
   const archive = await getArchive(storage, file);
-  if (archive.has('META-INF/encryption.xml')) {
-    throw new Error('Encrypted or DRM-protected EPUB files are not supported');
-  }
   const mimetype = textDecoder.decode(await archive.read('mimetype', 128)).trim();
   if (mimetype !== 'application/epub+zip') throw new Error('The selected file is not a valid EPUB');
 
@@ -49,6 +51,7 @@ export async function indexPersistentEpub(storage, file, onProgress = () => {}) 
       properties: attribute(item, 'properties').split(/\s+/u).filter(Boolean),
     });
   }
+  await checkEncryption(archive, manifest);
   const spineElement = descendants(packageRoot, 'spine')[0];
   const spine = childElements(spineElement, 'itemref')
     .filter((item) => attribute(item, 'linear') !== 'no')
@@ -261,6 +264,35 @@ class ZipArchive {
     else throw new Error(`Unsupported EPUB ZIP compression method: ${entry.method}`);
     if (output.length !== entry.size) throw new Error(`EPUB resource has an invalid size: ${path}`);
     return output;
+  }
+}
+
+async function checkEncryption(archive, manifest) {
+  const path = 'META-INF/encryption.xml';
+  if (!archive.has(path)) return;
+
+  // The reader renders with device fonts and never needs to decode embedded fonts.
+  const roots = childElements(parseXml(textDecoder.decode(await archive.read(path, MAX_DIRECTORY_BYTES))));
+  const entries = childElements(roots[0]);
+  const unsupported = new Error('Encrypted or DRM-protected EPUB files are not supported');
+  if (roots.length !== 1 || roots[0].name !== 'encryption' || !entries.length) throw unsupported;
+  const fonts = new Set();
+  const otherResources = new Set();
+  for (const item of manifest.values()) {
+    if (FONT_TYPES.has(item.mediaType)) fonts.add(item.path);
+    else otherResources.add(item.path);
+  }
+  for (const entry of entries) {
+    const methods = childElements(entry, 'encryptionmethod');
+    const data = childElements(entry, 'cipherdata');
+    const refs = childElements(data[0], 'cipherreference');
+    if (entry.name !== 'encrypteddata' || methods.length !== 1 || data.length !== 1 ||
+        childElements(entry).length !== 2 || childElements(data[0]).length !== 1 || refs.length !== 1 ||
+        !FONT_OBFUSCATION.has(attribute(methods[0], 'algorithm'))) throw unsupported;
+    // CipherReference is relative to the ZIP root, not META-INF or the OPF directory.
+    const target = archivePath('', attribute(refs[0], 'uri'));
+    if (!/\.(?:ttf|otf|woff2?)$/iu.test(target) || !fonts.has(target) ||
+        otherResources.has(target) || !archive.has(target)) throw unsupported;
   }
 }
 

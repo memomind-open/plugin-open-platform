@@ -374,11 +374,13 @@ export function createNarrator(env = globalThis, report = () => {}, beforeSpeak)
       if (state === 'paused' && retained) { emit('Paused.'); return; }
       emit(state === 'paused' ? (source?.audioPriority ? 'Paused. Continue resumes at the last reported word, or restarts this passage if unavailable.' : 'Paused. Continue resumes at the last reported word, or restarts the page if unavailable.') : 'Ready to read.');
     },
-    start(nextSource, startOffset = 0) {
+    start(nextSource, startOffset = 0, paused = false) {
       if (disposed) return;
       stop();
       if (!supported && !nextSource?.onSpeechFailure) { emit('Browser TTS is unavailable.'); return; }
-      source = nextSource; offset = startOffset; state = 'playing';
+      source = nextSource; offset = startOffset;
+      if (paused) { state = 'paused'; emit('Paused.'); return; }
+      state = 'playing';
       if (!supported) { failSpeech('Browser TTS is unavailable.'); return; }
       pump();
     },

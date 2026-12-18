@@ -160,6 +160,52 @@ test('indexes a reflowable EPUB and exposes its illustration as a logical page',
   assert.deepEqual((await readEpubImage(storage, file, index, 1)).bytes, imageBytes);
 });
 
+test('reads plaintext EPUB chapters when only embedded fonts are obfuscated', async () => {
+  for (const [id, algorithm] of [['a', 'http://ns.adobe.com/pdf/enc#RC'], ['b', 'http://www.idpf.org/2008/embedding']]) {
+    const { file, storage } = epubWithEncryption(id, encryptedEntry('OEBPS/fonts/demo%20font.ttf', algorithm));
+    const index = await indexPersistentEpub(storage, file);
+    const page = await readEpubWindow(storage, file, index, 0, 1024);
+    assert.equal(page.text.trim(), 'Readable chapter');
+  }
+});
+
+test('rejects mixed EPUB encryption, unknown algorithms and invalid font declarations', async () => {
+  const font = 'OEBPS/fonts/demo%20font.ttf';
+  const cases = [
+    encryptedEntry(font) + encryptedEntry('OEBPS/chapter.xhtml', 'urn:aes'),
+    encryptedEntry('OEBPS/chapter.xhtml'),
+    encryptedEntry(font, 'urn:unknown'),
+    encryptedEntry('OEBPS/fonts/missing.ttf'),
+    encryptedEntry(''),
+    '',
+  ];
+  for (const [id, entries] of cases.entries()) {
+    const { storage, file } = epubWithEncryption(String(id), entries);
+    await assert.rejects(indexPersistentEpub(storage, file), /Encrypted or DRM-protected EPUB/u);
+  }
+});
+
+function encryptedEntry(uri, algorithm = 'http://ns.adobe.com/pdf/enc#RC') {
+  return `<enc:EncryptedData><enc:EncryptionMethod Algorithm="${algorithm}"/>
+    <enc:CipherData><enc:CipherReference URI="${uri}"/></enc:CipherData></enc:EncryptedData>`;
+}
+
+function epubWithEncryption(id, entries) {
+  const encode = (text) => new TextEncoder().encode(text);
+  const bytes = createStoredZip(new Map([
+    ['mimetype', encode('application/epub+zip')],
+    ['META-INF/container.xml', encode('<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>')],
+    ['META-INF/encryption.xml', encode(`<encryption xmlns:enc="http://www.w3.org/2001/04/xmlenc#">${entries}</encryption>`)],
+    ['OEBPS/content.opf', encode(`<package><manifest>
+      <item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/>
+      <item id="font" href="fonts/demo%20font.ttf" media-type="application/x-font-truetype"/>
+      </manifest><spine><itemref idref="chapter"/></spine></package>`)],
+    ['OEBPS/chapter.xhtml', encode('<html><body><p>Readable chapter</p></body></html>')],
+    ['OEBPS/fonts/demo font.ttf', Uint8Array.of(255, 254)],
+  ]));
+  return { file: { fileId: id.repeat(32), size: bytes.length }, storage: memoryFileStorage(bytes) };
+}
+
 test('packs EPUB illustration pixels into the glasses GRAY_4 format', () => {
   const packed = rgbaToGray4(new Uint8ClampedArray([
     0, 0, 0, 255,

@@ -115,6 +115,7 @@ test('guides cannot be removed; only a confirmed file deletion closes the readin
     chapters: [{ title: 'Start', byteOffset: 0 }] }, { writeIndex: true });
   const context = {
     database, gm, currentSession: 7, currentFile: file, currentOffset: 0, saveTimer: undefined,
+    glassesDirectory: { close() {} },
     t: text => text, voiceDisposed: false, confirmBookRemoval(title) {
       assert.equal(title, book.title); calls.push('confirm'); return true;
     },

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
 import { language, translate, localizeStatic, messages, createLocaleSync } from '../../examples/novel-reader/reader-i18n.js';
 import { encodeLocaleRequest, decodeReaderEvent } from '../../examples/novel-reader/reader-protocol.js';
 import { guideForLanguage } from '../../examples/novel-reader/reader-guides.js';
@@ -108,6 +109,43 @@ test('static localization preserves nested controls, opaque novel content and su
   } finally {
     if(previous) Object.defineProperty(globalThis,'navigator',previous);else delete globalThis.navigator;
   }
+});
+
+test('import failures appear next to the picker, stay visible and clear on retry or cancellation', async () => {
+  const base = new URL('../../examples/novel-reader/', import.meta.url);
+  const html = await readFile(new URL('index.html', base), 'utf8');
+  assert.match(html, /<button id="import-button"[^>]*>[\s\S]*?<\/button>\s*<p id="import-status"/);
+  const script = await readFile(new URL('plugin.js', base), 'utf8');
+  const handlers = ['setImportStatus', 'importNovel'].map(name =>
+    script.match(new RegExp(`(?:async )?function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`))[0]).join('\n');
+  const library = { open: false }, importButton = { disabled: false };
+  const importStatus = {
+    classList: { toggle(name, value) { importStatus[name] = value; } },
+    scrollIntoView({ block }) { this.scrolled = block; },
+  };
+  const context = {
+    importButton, importStatus, element: () => library, t: text => translate(text, 'zh-CN'),
+    database: { pickBook: async () => ({ file: { name: 'demo.epub', fileId: 'demo' } }), deleteBook: async () => true },
+    reloadBooks: async () => {}, setStatus: () => assert.fail('Unexpected footer update'),
+    async openBook(id, { reportIndex }) {
+      reportIndex('Indexing');
+      throw new Error('Encrypted or DRM-protected EPUB files are not supported');
+    },
+  };
+  runInNewContext(handlers, context);
+  await context.importNovel();
+  assert.equal(importStatus.textContent, '导入失败：不支持加密或 DRM 保护的 EPUB 文件');
+  assert.equal(importStatus.error, true);
+  assert.equal(importStatus.hidden, false);
+  assert.equal(library.open, true);
+  assert.equal(importStatus.scrolled, 'nearest');
+  assert.equal(importButton.disabled, false);
+  context.database.pickBook = async () => null;
+  const retry = context.importNovel();
+  assert.equal(importStatus.error, false);
+  await retry;
+  assert.equal(importStatus.hidden, true);
+  assert.equal(importButton.disabled, false);
 });
 
 test('all static English UI copy has a Chinese translation', async () => {

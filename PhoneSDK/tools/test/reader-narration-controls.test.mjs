@@ -21,6 +21,7 @@ test('glasses exit stops audio before saving and ignores stale or duplicate exit
       subscriptionId:3,systemSynth:null,audioStartDialog:{open:false},outputHintTimer:0,saveTimer:0,
       narrator:{dispose(){calls.push('stop');}},edgeSpeech:{dispose(){calls.push('close audio');}},
       localeSync:{matches:token=>token===9,reset(){}},callRecovery:{cancel(){}},
+      glassesDirectory:{accept(){},close(){}},
       document:{querySelectorAll:()=>[]},element:selector=>nodes[selector]??={},
       gm:{plugin:{async sendMessage(channel,data){assert.equal(channel,20050);calls.push([...data]);}},
         device:{async unsubscribeEvents(id){assert.equal(id,3);}},close(){calls.push('closed');}},

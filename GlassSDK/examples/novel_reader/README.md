@@ -1,5 +1,43 @@
 # Smart Reader
 
+## Contents (v32 / phone 0.4.54 / gm.novel-reader 1.13)
+
+The five-row menu uses an arrow for selection, a dot for the current chapter
+and a bookmark for chapters with saved positions. It pauses page turns,
+scrolling and narration. Confirm to read from the selected chapter's start;
+cancel or wait 30 seconds to return to the same position. The previous
+play/pause state and hidden reading display are preserved.
+
+| Device | Open | Move | Confirm | Cancel |
+| --- | --- | --- | --- | --- |
+| Glasses primary button | Triple | Single down, double up | Triple | Hold |
+| Keyboard / remote | Menu | Up/down; left/right or Page Up/Down move five | Select | Back or Menu |
+| Mouse | Middle | Wheel | Left | Right or middle |
+| Gamepad | Y | D-pad; L1/R1 move five | A | B or Y |
+| Two-button pager | Hold previous | Tap previous/next | Hold next | Hold previous |
+
+Triple-click requires firmware that reports it. The optional Input extension
+provides KEY, REL and ABS events. Legacy host buttons remain usable without
+it. Pager holds require paired down/up events at least 600 ms apart on
+Prev/Next or non-keyboard, non-gamepad Page Up/Down. Keyboard Page Up/Down
+remain page keys. Accessory support depends on the keys mapped by the host.
+
+### Wire additions
+
+Version byte 1, big-endian integers and zero-based indexes. Existing Host ABI
+and Bridge versions are unchanged.
+
+- Event 10 (0x4E53): version, event, session u32, operation u8, menu token u32,
+  value u32. Operations: 1 open (visible byte), 2 prefetch (index), 3 select
+  (index), 4 cancel, 5 keep alive (every 12 seconds).
+- Command 12 (0x4E52): version, command, session, token, total, current and
+  first index (each u32), count u8, then up to 15 entries: bookmark flag u8,
+  title length u8 and at most 96 UTF-8 bytes. The range centers on the requested
+  index, clamped at both ends. Stale replies do not replace the cache.
+- Command 13 (0x4E52): version, command, old session u32, token u32, narration
+  u8 (0 off, 1 playing, 2 paused), then a complete WINDOW message with a new
+  session and the first bytes of the chosen chapter.
+
 Version 31 shows the 3-second exit countdown over an opaque full-screen
 panel. Releasing early restores the reader, including hidden-display mode,
 and requests a fresh image if necessary. The page timer resets when speech

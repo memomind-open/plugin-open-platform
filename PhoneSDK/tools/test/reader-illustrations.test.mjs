@@ -18,6 +18,7 @@ function fixture() {
     audioPromptDecision: 'enabled', narrator: { active: false }, narrationBusy: false,
     imageGeneration: 0, imageTransfer: Promise.resolve(), imageStatusWaiter: undefined,
     openingImage: undefined, IMAGE_TILE_ROWS: 24, IMAGE_ACK_TIMEOUT_MS: 6000,
+    glassesDirectory: { accept() {}, active: false },
     READER_CHANNEL: 20050, READER_EVENT_CHANNEL: 20051, decodeReaderEvent: data => data,
     encodeImageBegin, encodeImageTile, imageMarkerAt, setTimeout, clearTimeout,
     setStatus(message, error) { if (error) errors.push(message); },
