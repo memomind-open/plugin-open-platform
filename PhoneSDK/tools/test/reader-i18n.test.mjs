@@ -57,5 +57,5 @@ test('voice probe is removed and page-mode narration is gated in UI and handler'
   assert.doesNotMatch(html,/speech-test|Test Voice/);
   assert.doesNotMatch(script,/createSpeechProbe|speech\.speak/);
   assert.match(script,/disabled = !speechAllowed \|\| current\?\.readingMode !== 'page'/);
-  assert.match(script,/function startNarration\(startOffset = currentOffset\) \{\s*if \(current\?\.readingMode !== 'page'\)/);
+  assert.match(script,/function startNarration\(startOffset = currentOffset, freshOutput = false\) \{\s*if \(current\?\.readingMode !== 'page'\)/);
 });

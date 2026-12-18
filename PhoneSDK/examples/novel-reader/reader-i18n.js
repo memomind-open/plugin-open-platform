@@ -6,6 +6,9 @@ export function language(nav = globalThis.navigator) {
 
 export const messages = {
   'Library': '我的书架', 'Auto-read': '自动朗读', 'Display on glasses': '眼镜显示',
+  'Enable “Display on glasses” first.': '请先开启眼镜显示，再关闭自动朗读。',
+  'Enable “Auto-read” first.': '请先开启自动朗读，再关闭眼镜显示。',
+  'Switch to Page Turn before hiding the glasses display.': '滚动模式需要眼镜显示，请先切换到翻页模式。',
   'Engine': '朗读引擎', 'Voice': '朗读角色', 'Font size': '眼镜字号', 'Mode': '阅读模式',
   'Could not synchronize narration highlight: {0}': '朗读高亮同步失败：{0}',
   'Enable narration?': '是否开启朗读？',
@@ -15,6 +18,7 @@ export const messages = {
   'User Guide': '使用说明',
   'Could not open the user guide: {0}': '无法打开使用说明：{0}',
   'Tap Read from Current Position once to enable online audio.': '首次播放在线语音，请点击一次“从当前位置朗读”开启音频。',
+  'Audio interrupted. Tap Continue Narration to restore sound.': '音频已中断，请点击“继续朗读”恢复声音。',
   'Audio is blocked. Tap Continue to enable playback.': '音频播放被系统拦截，请点击“继续朗读”开启播放。',
   'Bridge ready. You can now import a TXT, EPUB or PDF file.': '连接已就绪，可以导入 TXT、EPUB 或 PDF 文件。',
   'PDF: text-based files only, up to 128 MiB. Scanned pages need OCR; password-protected PDFs are not supported.': '仅支持含文字层的 PDF，最大 128 MiB。扫描页面需要 OCR，暂不支持密码保护的 PDF。',
@@ -88,7 +92,9 @@ export const messages = {
   'Auto Detect': '自动检测', 'Files are stored by the app. Storage usage will appear here.': '文件由应用保存，此处显示存储用量。',
   'Import a file to start reading': '导入文件，开始阅读',
   'Your phone stores the book; your glasses lay out and scroll the text.': '手机保存书籍，眼镜负责文字排版与滚动。',
-  'Contents': '目录', 'Bookmarks': '书签', 'Delete': '删除', 'Close': '关闭',
+  'Contents': '目录', 'Bookmarks': '书签', 'Bookmarked': '已添加书签', 'Delete': '删除', 'Close': '关闭',
+  'Delete book?': '删除书籍？', 'Cancel': '取消',
+  "Your reading progress and bookmarks will also be deleted. This can't be undone.": '阅读进度和书签也将一并删除，此操作无法撤销。',
   'EPUB illustration': 'EPUB 插图', 'Full Text': '全文', '[Illustration]': '[插图]',
   'Previous Page': '上一页', 'Previous Line': '上一行', 'Next Line': '下一行', 'Next Page': '下一页',
   'Pause Auto-scroll': '暂停自动滚动', 'Resume Auto-scroll': '继续自动滚动',

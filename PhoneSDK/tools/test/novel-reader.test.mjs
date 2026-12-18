@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 
 import {
   SCROLL_SPEED_PROFILE_VERSION,
@@ -393,6 +394,78 @@ test('deletes one bookmark and persists the remaining reading metadata', async (
 
   assert.equal(await reader.deleteBookmark(updated, 12_345), updated);
   await assert.rejects(() => reader.deleteBookmark(updated, -1), /bookmark offset/u);
+});
+
+test('progress and narrated pages update the chapter on its first visible screen without moving bookmarks', async () => {
+  const js = await readFile(new URL('../../examples/novel-reader/plugin.js', import.meta.url), 'utf8');
+  const sent = [], headers = [];
+  const context = {
+    current: { textBytes: 400 }, currentSession: 7, currentOffset: 0, visibleEnd: undefined,
+    currentChapters: [0, 100, 200].map(byteOffset => ({ byteOffset, title: String(byteOffset) })),
+    chapterIndexAt, encodeChapter, glassesChapterTitle: '', chapterSync: Promise.resolve(), READER_CHANNEL: 20050,
+    gm: { plugin: { async sendMessage(channel, data) {
+      assert.equal(channel, 20050);
+      sent.push(new TextDecoder().decode(data.subarray(6)));
+    } } },
+    renderReader() { headers.push(context.chapterTitleAt(context.chapterDisplayOffset())); },
+    scheduleSave() {}, setStatus(message) { assert.fail(message); },
+  };
+  runInNewContext(js.slice(js.indexOf('function applyReaderPosition('), js.indexOf('function clearImageWaiter(')) +
+    js.slice(js.indexOf('function chapterLabel('), js.indexOf('function bookmarkLabel(')), context);
+  const progress = decodeReaderEvent(Uint8Array.of(1, 2, 0, 0, 0, 7, 0, 0, 0, 42, 1, 0, 0, 0, 0, 100));
+  assert.equal(progress.endOffset, 100);
+  await context.applyReaderPosition(progress.offset, progress.endOffset, progress.playing);
+  await context.applyReaderPosition(42, 101, true);
+  assert.equal(context.currentOffset, 42);
+  await context.applyReaderPosition(101, 200, false);
+  await context.applyReaderPosition(200, 260, false);
+  await context.applyReaderPosition(42, 100, false);
+  await context.applyReaderPosition(101, undefined, false);
+  assert.deepEqual(headers, ['0', '100', '100', '200', '0', '100']);
+  assert.deepEqual(sent, ['0', '100', '200', '0', '100']);
+  await Promise.all([context.applyReaderPosition(200, 260, false), context.applyReaderPosition(42, 100, false)]);
+  assert.equal(sent.at(-1), '0');
+  assert.deepEqual([...encodeControl(7, readerControl.progressRange, 1)], [1, 3, 0, 0, 0, 7, 13, 0, 1]);
+});
+
+test('contents follows the reading position and shows one bookmark per marked chapter', async () => {
+  const js = await readFile(new URL('../../examples/novel-reader/plugin.js', import.meta.url), 'utf8');
+  const list = { children: [], replaceChildren() { this.children = []; }, append(row) { this.children.push(row); } };
+  let centered, jumped;
+  const context = {
+    chapterIndexAt, currentChapters: [0, 100, 200].map(byteOffset => ({ byteOffset, title: String(byteOffset) })),
+    currentOffset: 100, visibleEnd: undefined, narrationBusy: false, current: { bookmarks: [{ offset: 99 }, { offset: 100 }, { offset: 199 }] },
+    dialogList: list, dialogTitle: {}, dialog: { showModal() { this.open = true; }, close() { this.open = false; } },
+    openOnGlasses(offset) { jumped = offset; }, t: value => value,
+    element: () => ({ cloneNode: () => 'bookmark' }),
+    document: { createElement: () => ({
+      icons: [], append(icon) { this.icons.push(icon); }, addEventListener(type, fn) { this[type] = fn; },
+      setAttribute(key, value) { this[key] = value; }, removeAttribute(key) { delete this[key]; },
+      scrollIntoView() { centered = this; },
+    }) },
+  };
+  runInNewContext(js.slice(js.indexOf('function chapterLabel('), js.indexOf('importButton.addEventListener(')), context);
+  context.showList('directory');
+  const active = () => list.children.filter(row => row['aria-current'] === 'location').map(row => row.textContent);
+  assert.deepEqual(active(), ['100']);
+  assert.equal(centered, list.children[1]);
+  assert.deepEqual(list.children.map(row => row.icons.length), [1, 1, 0]);
+  assert.equal(list.children[1]['aria-label'], '100 · Bookmarked');
+  context.narrationBusy = true;
+  context.narrationOffset = 200;
+  context.updateDirectoryPosition();
+  assert.deepEqual(active(), ['200']);
+  context.narrationBusy = false;
+  context.currentOffset = 0;
+  context.current.bookmarks = [{ offset: 220 }];
+  list.scrollTop = 60;
+  context.refreshBookmarks();
+  assert.equal(list.scrollTop, 60);
+  assert.deepEqual(active(), ['0']);
+  assert.deepEqual(list.children.map(row => row.icons.length), [0, 0, 1]);
+  list.children[2].click();
+  assert.equal(jumped, 200);
+  assert.equal(context.dialog.open, false);
 });
 
 test('bookmark dialog exposes a persisted per-bookmark delete action', async () => {

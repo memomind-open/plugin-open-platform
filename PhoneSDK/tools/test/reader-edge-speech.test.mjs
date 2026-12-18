@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { createEdgeSpeech, mapBoundaries } from '../../examples/novel-reader/reader-edge-speech.js';
 import { requestMessages, startSynthesis } from '../../examples/novel-reader/edge-direct.js';
 import { createNarrator } from '../../examples/novel-reader/reader-narration.js';
+import { createCallRecovery } from '../../examples/novel-reader/reader-narration-controls.js';
 import { validVoicePreference, voiceKey } from '../../examples/novel-reader/reader-voices.js';
 import { webcrypto } from 'node:crypto';
 import { EDGE_VOICES } from '../../examples/novel-reader/edge-voices.js';
@@ -46,7 +47,7 @@ function fixture({ delayedResume = false } = {}) {
     suspend(){this.state='suspended';return Promise.resolve();}
     close(){this.closed=true;return Promise.resolve();}
     decodeAudioData(){return Promise.resolve({duration:10});}
-    createBufferSource(){const node={connect(){},disconnect(){},start(){this.started=true;},stop(){this.stopped=true;}};nodes.push(node);return node;}
+    createBufferSource(){const node={connect(){},disconnect(){},start(when,offset){this.started=true;this.offset=offset;},stop(){this.stopped=true;}};nodes.push(node);return node;}
   }
   const adapter=createEdgeSpeech({AudioContext,setTimeout(fn){timers.set(++id,fn);return id;},clearTimeout(id){timers.delete(id);}}, options=>{
     let resolve,reject;
@@ -59,6 +60,58 @@ function fixture({ delayedResume = false } = {}) {
   const item=text=>({text,lang:'en-US',rate:1});
   return {adapter,jobs,nodes,timers,item,finishResume:()=>finishResume?.(),get context(){return context;}};
 }
+function callTimers() {
+  const timers=new Map();
+  return {timers, env:{
+    setTimeout(fn,ms){timers.set(ms,()=>{timers.delete(ms);return fn();});return ms;},
+    clearTimeout(id){timers.delete(id);},
+  }};
+}
+test('call recovery replaces even a running output and retains playback time, word index and prefetch', async () => {
+  const f=fixture(), positions=[], {timers,env}=callTimers();
+  const recovery=createCallRecovery(env,()=>true,()=>assert.fail('unexpected autoplay error'));
+  const narrator=createNarrator(f.adapter.env);
+  let committed=false;
+  narrator.start({audioPriority:true,next:()=>committed?null:{text:'one two three',offset:0,endOffset:13},
+    prepareNext:async()=>committed?null:{text:'next',offset:13,endOffset:17},
+    commitPrepared:async()=>{committed=true;},progress:(chunk,index)=>positions.push(chunk.offset+index)});
+  f.jobs[0].resolve([{time:0,text:'one'},{time:1,text:'two'},{time:4,text:'three'}]);
+  await settle();f.jobs[1].resolve();await settle();
+  const old=f.context, stale=f.nodes[0].onended;
+  old.currentTime=2.25;
+  const notify=active=>recovery.changed(active,7,narrator,f.adapter);
+  notify(true);await settle();
+  assert.equal(narrator.state,'paused');assert.ok(f.nodes[0].stopped);
+  notify(false);const first=timers.get(800);
+  notify(true);await first();assert.equal(narrator.state,'paused');
+  notify(false);await timers.get(800)();await settle();
+  assert.ok(old.closed);assert.notEqual(old,f.context);assert.equal(f.nodes[1].offset,2.25);
+  assert.equal(f.jobs.length,2);assert.equal(narrator.state,'playing');
+  assert.equal(positions.at(-1),4);
+  stale();assert.equal(committed,false);
+  f.nodes[1].onended();await settle();
+  assert.ok(committed);assert.equal(f.nodes.length,3);assert.equal(f.jobs.length,2);
+  narrator.dispose();f.adapter.dispose();assert.equal(timers.size,0);
+});
+
+test('blocked post-call output stays paused and a delayed unlock cannot override cancellation', async () => {
+  const f=fixture({delayedResume:true}), {timers,env}=callTimers();
+  let blocked=0;
+  const recovery=createCallRecovery(env,()=>true,()=>blocked++);
+  const narrator=createNarrator(f.adapter.env);
+  f.finishResume();await settle();
+  narrator.start({next:()=>({text:'hello',offset:0,endOffset:5})});
+  f.jobs[0].resolve();await settle();
+  recovery.changed(true,7,narrator,f.adapter);
+  recovery.changed(false,7,narrator,f.adapter);
+  const resume=timers.get(800)();
+  timers.get(3000)();f.finishResume();await resume;await settle();
+  assert.equal(blocked,1);assert.equal(narrator.state,'paused');assert.equal(f.nodes.length,1);
+  await f.adapter.unlock();narrator.resume();await settle();
+  assert.equal(f.nodes.length,2);assert.equal(f.jobs.length,1);
+  narrator.dispose();f.adapter.dispose();
+});
+
 test('voice and rate changes only submit book text to Edge during active playback', async () => {
   const js = await readFile(new URL('../../examples/novel-reader/plugin.js', import.meta.url), 'utf8');
   const f = fixture({ delayedResume: true });

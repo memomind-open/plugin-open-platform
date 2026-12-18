@@ -1,5 +1,27 @@
 # Smart Reader
 
+Version 28 (gm.novel-reader 1.10) starts scrolling from the visible line when
+switching from Page Turn to Scroll. Delayed narration state messages no longer
+pause scrolling. A manual pause still takes precedence.
+
+On 0x4E52, CONTROL 13 with value 1 opts this session into extended PROGRESS
+events on 0x4E53. The original 12 bytes are unchanged; bytes 12–15 contain
+the exclusive UTF-8 end offset (u32 big-endian) of the visible page, including
+fully scrolled-in text lines but not offscreen prefetch. Value 0 or a new OPEN
+restores 12-byte events. FOLLOW_READY already includes its own page range.
+
+Version 26 adds optional CALL_UI (gm.novel-reader 1.9), sent on 0x4E53:
+7 bytes, wire version 1, event 8, session u32 big-endian, active u8 (0/1).
+The glasses report call overlay transitions during narration and retry busy
+sends after 250 ms. No caller data is sent. An accepted send is not an App
+acknowledgement. Firmware without system events continues reading without
+call notifications. Older readers ignore the new event.
+
+Version 25 reserves separate areas above the text for a single clipped chapter
+title, an LVGL line icon and right-aligned progress. Pause stays visible;
+play and bookmark feedback last 1.5 seconds. Bookmarking while paused restores
+the pause icon afterwards. No font symbols or changes to pagination are needed.
+
 Version 23 suppresses EPUB image requests and cancels partial image reception
 while narration is playing or paused. Stopping narration on an illustration
 requests a fresh frame. Normal reading still displays illustrations.
@@ -95,13 +117,13 @@ presented Host framebuffer exist in volatile memory, and plugin-owned buffers
 are cleared on disconnect, suspend, stop, or exit.
 
 The reading view has no title or border. Its only status line shows the exact
-directory title at bottom left and reading progress at bottom right.
+directory title on the left and reading progress on the right, above the text.
 
 Automatic scrolling batches display movement to 10 frames per second and only
 updates the progress label when its percentage changes, reducing long-running
 CPU load and repeated label allocations without changing reading speed.
 The bottom-aligned reading viewport displays five scrolling text lines at a
-time, directly above the chapter and progress status line.
+time, directly below the chapter and progress status line.
 The implementation uses the Host libc extension for memory operations and
 formatting, avoiding private libc replacements and redundant window clearing.
 
@@ -120,8 +142,10 @@ Controls:
 Head gestures are intentionally not used, so normal head movement cannot
 start or complete the exit countdown.
 
-Pause, resume, and successful bookmark actions show a brief English status
-message at the top center of the glasses display.
+With the reading display hidden, v27 briefly shows playback and bookmark icons
+without revealing the chapter, progress or book text. A double click shows the
+bookmark for 1.5 seconds if the Host accepts the request for transmission.
+The phone confirms storage separately.
 
 Automatic scrolling uses 8, 16, or 24 pixels per second for the slow,
 standard, and fast presets respectively.

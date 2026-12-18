@@ -16,6 +16,7 @@ export const readerControl = Object.freeze({
   setPageInterval: 10,
   narrationState: 11,
   displayVisible: 12,
+  progressRange: 13,
 });
 
 export const readerMode = Object.freeze({
@@ -159,6 +160,9 @@ export function decodeReaderEvent(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const event = bytes[1];
   const session = view.getUint32(2);
+  if (event === 8 && bytes.length === 7 && session !== 0 && bytes[6] <= 1) {
+    return { type: 'callUi', session, active: bytes[6] === 1 };
+  }
   if ((event === 6 || event === 7) && bytes.length === 18) {
     return { type: event === 7 ? 'pagePreview' : 'followReady', session, requestId: view.getUint32(6),
       offset: view.getUint32(10), endOffset: view.getUint32(14) };
@@ -166,10 +170,11 @@ export function decodeReaderEvent(bytes) {
   if (event === 1 && bytes.length === 12) {
     return { type: 'needWindow', session, offset: view.getUint32(6), maxBytes: view.getUint16(10) };
   }
-  if (event === 2 && bytes.length === 12) {
+  if (event === 2 && (bytes.length === 12 || bytes.length === 16)) {
     return {
       type: 'progress', session, offset: view.getUint32(6),
       playing: bytes[10] !== 0, fontMode: bytes[11],
+      ...(bytes.length === 16 ? { endOffset: view.getUint32(12) } : {}),
     };
   }
   if (event === 3 && bytes.length === 11) {
