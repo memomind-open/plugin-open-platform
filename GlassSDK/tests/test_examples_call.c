@@ -17,6 +17,8 @@ static uint8_t t_preview_ack[18];
 static unsigned t_narration_toggles, t_image_requests;
 static unsigned t_call_reports;
 static uint8_t t_call_packet[7];
+static unsigned t_locale_reports;
+static uint8_t t_locale_packet[7];
 static unsigned t_child_hides, t_child_shows;
 static const char *t_reader_text;
 #endif
@@ -152,6 +154,11 @@ static gm_plugin_result_t t_unlock(const gm_plugin_rect_t *r, bool p)
 static gm_plugin_result_t t_send(gm_plugin_bt_channel_t c, const void *d, uint32_t n)
 {
 #ifdef TEST_READER
+    if (c == READER_EVENT_CHANNEL && n == sizeof(t_locale_packet) &&
+        ((const uint8_t *)d)[1] == EVENT_LOCALE) {
+        memcpy(t_locale_packet, d, n);
+        ++t_locale_reports;
+    }
     if (c == READER_EVENT_CHANNEL && n == sizeof(t_call_packet) &&
         ((const uint8_t *)d)[1] == EVENT_CALL_UI) {
         memcpy(t_call_packet, d, n);
@@ -439,20 +446,49 @@ int main(void)
     assert(receive_message(&reader,begin,sizeof(begin)) && reader.image_receiving);
     reset_private_data(&reader); assert(reader.follow_request==0 && reader.narration_state==0);
     /* UI locale is optional, case-insensitive and independently read on glasses. */
-    t_language="ZH_hant"; assert(read_chinese(&reader)==1);
+    t_language="ZH_hant"; assert(read_locale(&reader)==LOCALE_CHINESE);
     t_language="zh-CN"; plugin.on_loop(plugin.context,1000);
     assert(reader.chinese==1);
     assert(t_reader_text && strcmp(t_reader_text,"全文")==0);
     t_language="en-US"; plugin.on_loop(plugin.context,1000);
     assert(reader.chinese==0);
     assert(strcmp(t_reader_text,"Full Text")==0);
-    t_language="zho"; assert(read_chinese(&reader)==0);
-    t_language="zh"; t_locale_result=GM_PLUGIN_ESTATE; assert(read_chinese(&reader)==0);
+    t_language="zho"; assert(read_locale(&reader)==LOCALE_ENGLISH);
+    t_language="zh"; t_locale_result=GM_PLUGIN_ESTATE; assert(read_locale(&reader)==LOCALE_UNAVAILABLE);
     t_locale_result=GM_PLUGIN_OK;
-    host.capabilities &= ~GM_PLUGIN_CAP_LOCALE; assert(read_chinese(&reader)==0);
+    host.capabilities &= ~GM_PLUGIN_CAP_LOCALE; assert(read_locale(&reader)==LOCALE_UNAVAILABLE);
     host.capabilities |= GM_PLUGIN_CAP_LOCALE;
-    host.locale_get=NULL; assert(read_chinese(&reader)==0);
+    host.locale_get=NULL; assert(read_locale(&reader)==LOCALE_UNAVAILABLE);
     host.locale_get=t_locale; t_language="en";
+    /* Locale exchange is opt-in and precedes the first book. */
+    assert(t_locale_reports==0);
+    reader.session=0;
+    uint8_t watch[6]={1,11};
+    assert(!receive_message(&reader,watch,6));
+    write_u32(watch+2,0x12345678);
+    assert(!receive_message(&reader,watch,5));
+    assert(receive_message(&reader,watch,6));
+    assert(t_locale_reports==1 && t_locale_packet[0]==1 && t_locale_packet[1]==9 &&
+           read_u32(t_locale_packet+2)==0x12345678 && t_locale_packet[6]==2);
+    t_language="de-DE"; plugin.on_loop(plugin.context,1000);
+    assert(t_locale_reports==1);
+    t_language="zh-TW"; t_send_result=GM_PLUGIN_EBUSY;
+    plugin.on_loop(plugin.context,1000);
+    assert(t_locale_reports==2 && t_locale_packet[6]==1);
+    t_send_result=GM_PLUGIN_OK;
+    plugin.on_loop(plugin.context,1000);
+    assert(t_locale_reports==3 && t_locale_packet[6]==1);
+    t_language=""; plugin.on_loop(plugin.context,1000);
+    assert(t_locale_reports==4 && t_locale_packet[6]==0);
+    t_language="en"; plugin.on_loop(plugin.context,1000);
+    assert(t_locale_reports==5 && t_locale_packet[6]==2);
+    gm_plugin_event_t disconnect={0}; disconnect.type=GM_PLUGIN_EVENT_CONNECTION;
+    assert(plugin.on_event(plugin.context,&disconnect));
+    assert(!reader.locale_watch && !receive_message(&reader,watch,6));
+    disconnect.data.connection.connected=true;
+    assert(plugin.on_event(plugin.context,&disconnect));
+    t_language="zh"; plugin.on_loop(plugin.context,1000);
+    assert(t_locale_reports==5);
 #endif
 #ifdef TEST_WEB
     /* A complete call can occur between tiles: never present only the tail. */

@@ -13,7 +13,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 function fixture() {
   const sent = [], errors = [];
   const context = {
-    current: { format: 'epub', readingMode: 'page', textBytes: 100 }, currentSession: 7,
+    current: { format: 'epub', readingMode: 'page', textBytes: 100 }, currentSession: 7, voiceDisposed: false,
     currentFile: {}, database: {}, autoStartSession: 0, readyNarrationSession: 0,
     audioPromptDecision: 'enabled', narrator: { active: false }, narrationBusy: false,
     imageGeneration: 0, imageTransfer: Promise.resolve(), imageStatusWaiter: undefined,

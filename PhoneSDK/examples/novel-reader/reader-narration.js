@@ -183,6 +183,14 @@ export function createNarrator(env = globalThis, report = () => {}, beforeSpeak)
     }
   }
   function fail(message) { cancel(); state = 'paused'; emit(message); }
+  function failSpeech(message) {
+    // A paused utterance can report an error when the OS takes audio focus.
+    // Only an active reader may hand page turning back to the glasses.
+    if (state !== 'playing' || !source?.onSpeechFailure) { fail(message); return; }
+    const fallback = source.onSpeechFailure;
+    stop('Narration unavailable. Continuing with automatic page turns.');
+    fallback();
+  }
   function prepareNext() {
     if (state !== 'playing' || !utterance || queued || preparing || aligning || !source?.prepareNext) return;
     const run = generation, currentItem = utterance, owner = source;
@@ -272,14 +280,14 @@ export function createNarrator(env = globalThis, report = () => {}, beforeSpeak)
         if (source?.audioPriority) progressTimer = env.setTimeout(estimate, 500);
         emit(`Reading · ${rate}× · ${item.voice?.name ?? 'system default'}`);
         const timeout = Math.min(600000, Math.max(120000, Array.from(item.text).length * 600 / item.rate + 30000));
-        timer = env.setTimeout(() => { if (run === generation) fail('Speech timed out. Tap Continue to retry the unread text.'); }, timeout);
+        timer = env.setTimeout(() => { if (run === generation) failSpeech('Speech timed out. Tap Continue to retry the unread text.'); }, timeout);
         prepareNext();
       };
       item.resumePlayback = () => {
         env.clearTimeout(timer); env.clearTimeout(progressTimer);
         const started = startedAt !== undefined;
         emit(started ? 'Reading…' : 'Starting speech…', !started);
-        timer = env.setTimeout(() => { if (run === generation && state === 'playing') fail('Speech timed out. Tap Continue to retry the unread text.'); },
+        timer = env.setTimeout(() => { if (run === generation && state === 'playing') failSpeech('Speech timed out. Tap Continue to retry the unread text.'); },
           started ? 600000 : (env.speechStartTimeout ?? 10000));
         if (started) estimate();
         prepareNext();
@@ -307,7 +315,7 @@ export function createNarrator(env = globalThis, report = () => {}, beforeSpeak)
             if (run === generation) fail(`Follow-along failed: ${error.message}. Tap Continue to retry.`);
           });
           emit('Reading…');
-          timer = env.setTimeout(() => { if (run === generation) fail('Speech did not start. Tap Continue to retry.'); }, env.speechStartTimeout ?? 10000);
+          timer = env.setTimeout(() => { if (run === generation) failSpeech('Speech did not start. Tap Continue to retry.'); }, env.speechStartTimeout ?? 10000);
           return;
         }
         offset = chunk.endOffset; chunk = null;
@@ -317,15 +325,15 @@ export function createNarrator(env = globalThis, report = () => {}, beforeSpeak)
         } else pump();
       };
       item.onerror = event => {
-        if (run === generation && (utterance === item || queued?.item === item)) fail(`Speech failed: ${event.error || 'unknown'}. Tap Continue to retry.`);
+        if (run === generation && (utterance === item || queued?.item === item)) failSpeech(`Speech failed: ${event.error || 'unknown'}. Tap Continue to retry.`);
       };
       if (!prepared) {
         emit('Starting speech…', true);
-        timer = env.setTimeout(() => { if (run === generation) fail('Speech did not start. Tap Continue to retry.'); }, env.speechStartTimeout ?? 10000);
+        timer = env.setTimeout(() => { if (run === generation) failSpeech('Speech did not start. Tap Continue to retry.'); }, env.speechStartTimeout ?? 10000);
       }
       synth.speak(item);
       if (!prepared && env.prefetchBeforeStart) prepareNext();
-    } catch (error) { fail(`Speech failed: ${error.message}`); }
+    } catch (error) { failSpeech(`Speech failed: ${error.message}`); }
   }
   function accept(result) {
     if (!result) { state = 'ended'; emit('Book finished.'); return; }
@@ -369,8 +377,10 @@ export function createNarrator(env = globalThis, report = () => {}, beforeSpeak)
     start(nextSource, startOffset = 0) {
       if (disposed) return;
       stop();
-      if (!supported) { emit('Browser TTS is unavailable.'); return; }
-      source = nextSource; offset = startOffset; state = 'playing'; pump();
+      if (!supported && !nextSource?.onSpeechFailure) { emit('Browser TTS is unavailable.'); return; }
+      source = nextSource; offset = startOffset; state = 'playing';
+      if (!supported) { failSpeech('Browser TTS is unavailable.'); return; }
+      pump();
     },
     pause(message = source?.audioPriority ? 'Paused. Continue resumes at the last reported word, or restarts this passage if unavailable.' : 'Paused. Continue resumes at the last reported word, or restarts the page if unavailable.') {
       if (state !== 'playing') return;
@@ -394,8 +404,8 @@ export function createNarrator(env = globalThis, report = () => {}, beforeSpeak)
         Promise.resolve(synth.resume()).then(() => {
           if (run !== generation || state !== 'playing') return;
           if (utterance) utterance.resumePlayback(); else pump();
-        }).catch(error => { if (run === generation) fail(`Speech failed: ${error.message}`); });
-      } catch (error) { fail(`Speech failed: ${error.message}`); }
+        }).catch(error => { if (run === generation) failSpeech(`Speech failed: ${error.message}`); });
+      } catch (error) { failSpeech(`Speech failed: ${error.message}`); }
     },
     setRate(value) { if (Number.isFinite(value)) rate = Math.max(0.5, Math.min(2, value)); },
     setVoice(value) { voicePreference = validVoicePreference(value); },

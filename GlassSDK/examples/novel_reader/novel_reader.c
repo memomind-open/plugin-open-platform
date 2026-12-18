@@ -19,6 +19,7 @@ static example_call_ui_t s_call_ui;
 #define COMMAND_FOLLOW 8U
 #define COMMAND_PEEK_PAGE 9U
 #define COMMAND_HIGHLIGHT 10U /* gm.novel-reader 1.8: UTF-8 [start,end), see README. */
+#define COMMAND_WATCH_LOCALE 11U
 
 #define EVENT_NEED_WINDOW 1U
 #define EVENT_PROGRESS 2U
@@ -28,6 +29,11 @@ static example_call_ui_t s_call_ui;
 #define EVENT_FOLLOW_READY 6U
 #define EVENT_PAGE_PREVIEW 7U
 #define EVENT_CALL_UI 8U
+#define EVENT_LOCALE 9U
+
+#define LOCALE_UNAVAILABLE 0U
+#define LOCALE_CHINESE 1U
+#define LOCALE_ENGLISH 2U
 
 #define CONTROL_PLAY 1U
 #define CONTROL_PAUSE 2U
@@ -43,6 +49,7 @@ static example_call_ui_t s_call_ui;
 #define ACTION_NEXT_CHAPTER 2U
 #define ACTION_BOOKMARK 3U
 #define ACTION_TOGGLE_NARRATION 4U
+#define ACTION_EXIT 5U
 #define CONTROL_NARRATION_STATE 11U
 #define CONTROL_DISPLAY_VISIBLE 12U
 #define CONTROL_PROGRESS_RANGE 13U
@@ -75,6 +82,8 @@ static example_call_ui_t s_call_ui;
 #define IMAGE_STATUS_DRAW_FAILED 2U
 #define CHAPTER_TITLE_BYTES 320U
 #define EXIT_HOLD_MS 3000U
+#define EXIT_ACK_MS 600U
+#define EXIT_RETRY_MS 150U
 #define NOTICE_DURATION_MS 1500U
 #define PROGRESS_INTERVAL_MS 1000U
 #define SCROLL_FRAME_MS 100U
@@ -99,7 +108,10 @@ typedef struct {
     gm_plugin_lvgl_obj_t *footer;
     gm_plugin_lvgl_obj_t *page[2];
     gm_plugin_lvgl_obj_t *icon[2];
+    gm_plugin_lvgl_obj_t *exit_panel;
+    gm_plugin_lvgl_obj_t *exit_digit;
     gm_plugin_lvgl_obj_t *exit_label;
+    gm_plugin_lvgl_obj_t *exit_hint;
     gm_plugin_lvgl_obj_t *exit_arc;
     char window[WINDOW_BYTES + 1U];
     char page_text[2][PAGE_BYTES];
@@ -128,8 +140,12 @@ typedef struct {
     uint32_t call_retry_ms;
     bool call_reported;
     uint32_t locale_elapsed;
+    uint32_t locale_watch;
+    uint8_t locale_sent;
     bool pause_indicated;
     uint32_t exit_elapsed;
+    uint32_t exit_token;
+    uint32_t exit_retry_ms;
     int16_t viewport_width;
     int16_t viewport_height;
     uint16_t display_width;
@@ -169,15 +185,15 @@ typedef struct {
 
 static novel_reader_t reader;
 
-static uint8_t read_chinese(novel_reader_t *self)
+static uint8_t read_locale(novel_reader_t *self)
 {
     char tag[GM_PLUGIN_LOCALE_TAG_MAX] = {0};
     if ((self->host->capabilities & GM_PLUGIN_CAP_LOCALE) == 0U ||
-        self->host->locale_get == 0 || self->host->locale_get(tag) != GM_PLUGIN_OK)
-        return 0U;
+        self->host->locale_get == 0 || self->host->locale_get(tag) != GM_PLUGIN_OK || !tag[0])
+        return LOCALE_UNAVAILABLE;
     return (tag[0] == 'z' || tag[0] == 'Z') &&
         (tag[1] == 'h' || tag[1] == 'H') &&
-        (tag[2] == '\0' || tag[2] == '-' || tag[2] == '_');
+        (tag[2] == '\0' || tag[2] == '-' || tag[2] == '_') ? LOCALE_CHINESE : LOCALE_ENGLISH;
 }
 
 static gm_plugin_lvgl_style_value_t number(int32_t value)
@@ -249,6 +265,25 @@ static void update_footer(novel_reader_t *self)
     self->libc->snprintf(text, sizeof(text), "%u%%",
                          (unsigned int)percent);
     self->ui->label_set_text(self->footer, text);
+}
+
+static void sync_locale(novel_reader_t *self)
+{
+    uint8_t locale = read_locale(self);
+    uint8_t chinese = locale == LOCALE_CHINESE;
+    if (chinese != self->chinese) {
+        self->chinese = chinese;
+        self->exit_seconds = 0xffU;
+        if (self->session != 0U && self->chapter_title[0] == '\0')
+            self->ui->label_set_text(self->chapter_label, chinese ? "全文" : "Full Text");
+    }
+    /* The phone needs the locale before it can choose a guide or open a book. */
+    if (!self->connected || !self->locale_watch || self->locale_sent == locale) return;
+    uint8_t data[7] = {PROTOCOL_VERSION, EVENT_LOCALE};
+    write_u32(data + 2, self->locale_watch);
+    data[6] = locale;
+    if (self->host->bt_send(READER_EVENT_CHANNEL, data, sizeof(data)) == GM_PLUGIN_OK)
+        self->locale_sent = locale;
 }
 
 static void send_need_window(novel_reader_t *self, uint32_t offset)
@@ -334,17 +369,22 @@ static void send_follow_ready(novel_reader_t *self)
     self->follow_request = 0U;
 }
 
-static bool send_action(novel_reader_t *self, uint8_t action)
+static bool send_action_for(novel_reader_t *self, uint8_t action, uint32_t token)
 {
     uint8_t data[11];
-    if (self->connected == 0U || self->session == 0U) return false;
+    if (!self->connected || !token) return false;
     data[0] = PROTOCOL_VERSION;
     data[1] = EVENT_ACTION;
-    write_u32(data + 2, self->session);
+    write_u32(data + 2, token);
     data[6] = action;
     write_u32(data + 7, visible_offset(self));
     return self->host->bt_send(READER_EVENT_CHANNEL, data, sizeof(data)) ==
         GM_PLUGIN_OK;
+}
+
+static bool send_action(novel_reader_t *self, uint8_t action)
+{
+    return send_action_for(self, action, self->session);
 }
 
 static uint8_t hex_value(uint8_t value)
@@ -420,7 +460,7 @@ static gm_plugin_result_t draw_image_tile(novel_reader_t *self,
 {
     gm_plugin_framebuffer_surface_t surface;
     /* Consume and acknowledge valid tiles while yielding the display. */
-    if (s_call_ui.active || self->display_hidden != 0U) return GM_PLUGIN_OK;
+    if (s_call_ui.active || self->display_hidden || self->exit_sources) return GM_PLUGIN_OK;
     uint16_t next_y = y;
     uint16_t end_y = (uint16_t)(y + height);
     while (next_y < end_y) {
@@ -873,18 +913,38 @@ static void reset_private_data(novel_reader_t *self)
         self->ui->label_set_text(self->chapter_label, "");
 }
 
+static void finish_exit(novel_reader_t *self)
+{
+    self->exit_token = 0U;
+    self->exit_sources = 0U;
+    reset_private_data(self);
+    self->host->app_exit();
+}
+
+/* Keep the transport alive for a matching CLOSE, never block the display task. */
+static void begin_exit(novel_reader_t *self)
+{
+    self->exit_token = self->session ? self->session : self->locale_watch;
+    if (!self->connected || !self->exit_token) {
+        finish_exit(self);
+        return;
+    }
+    self->exit_elapsed = 0U;
+    self->exit_retry_ms = EXIT_RETRY_MS;
+    (void)send_action_for(self, ACTION_EXIT, self->exit_token);
+}
+
 static void show_exit(novel_reader_t *self)
 {
-    char text[24];
     uint8_t seconds = (uint8_t)((EXIT_HOLD_MS - self->exit_elapsed + 999U) /
                                 1000U);
     if (seconds == self->exit_seconds) return;
     self->exit_seconds = seconds;
-    self->libc->snprintf(text, sizeof(text), self->chinese ? "%u 秒后退出" : "EXIT IN %u",
-                         (unsigned int)seconds);
-    self->ui->label_set_text(self->exit_label, text);
-    self->ui->obj_clear_flag(self->exit_label, GM_PLUGIN_LVGL_FLAG_HIDDEN);
-    self->ui->obj_clear_flag(self->exit_arc, GM_PLUGIN_LVGL_FLAG_HIDDEN);
+    char digit[2] = {(char)('0' + seconds), 0};
+    self->ui->label_set_text(self->exit_digit, digit);
+    self->ui->label_set_text(self->exit_label, self->chinese ? "长按退出" : "Hold to exit");
+    self->ui->label_set_text(self->exit_hint, self->chinese ? "松开取消" : "Release to cancel");
+    self->ui->obj_clear_flag(self->exit_panel, GM_PLUGIN_LVGL_FLAG_HIDDEN);
 }
 
 static void set_exit_source(novel_reader_t *self, uint8_t source, bool active)
@@ -893,17 +953,19 @@ static void set_exit_source(novel_reader_t *self, uint8_t source, bool active)
         if (self->exit_sources == 0U) {
             self->exit_elapsed = 0U;
             self->exit_seconds = 0xffU;
+            self->ui->arc_set_value(self->exit_arc, 0);
         }
         self->exit_sources |= source;
         show_exit(self);
-    } else {
+    } else if (self->exit_sources & source) {
         self->exit_sources &= (uint8_t)~source;
         if (self->exit_sources == 0U) {
             self->exit_elapsed = 0U;
-            self->ui->obj_add_flag(self->exit_label,
-                                   GM_PLUGIN_LVGL_FLAG_HIDDEN);
-            self->ui->obj_add_flag(self->exit_arc,
-                                   GM_PLUGIN_LVGL_FLAG_HIDDEN);
+            self->ui->obj_add_flag(self->exit_panel, GM_PLUGIN_LVGL_FLAG_HIDDEN);
+            /* Unlike LVGL text, streamed framebuffer images are not retained. */
+            if (self->active && !self->display_hidden &&
+                self->page_type[self->current_page] == PAGE_IMAGE)
+                s_call_ui.redraw_pending = true;
         }
     }
 }
@@ -1030,6 +1092,7 @@ static bool handle_control(novel_reader_t *self, const uint8_t *data,
             clear_highlight(self);
         } else {
             self->playing = 0U; /* Only speech positions may turn pages. */
+            self->page_elapsed = 0U;
             show_notice(self, value == 1U ? ICON_PLAY : ICON_PAUSE);
         }
         return true; /* Not a position change: do not emit progress. */
@@ -1265,6 +1328,12 @@ static bool receive_message(novel_reader_t *self, const uint8_t *data,
                             uint32_t length)
 {
     if (data == 0 || length < 2U || data[0] != PROTOCOL_VERSION) return false;
+    if (self->exit_token) {
+        if (length != 6U || data[1] != COMMAND_CLOSE ||
+            read_u32(data + 2) != self->exit_token) return false;
+        finish_exit(self);
+        return true;
+    }
     switch (data[1]) {
     case COMMAND_OPEN: return handle_open(self, data, length);
     case COMMAND_WINDOW: return handle_window(self, data, length);
@@ -1275,6 +1344,12 @@ static bool receive_message(novel_reader_t *self, const uint8_t *data,
     case COMMAND_FOLLOW: return handle_follow(self, data, length);
     case COMMAND_PEEK_PAGE: return handle_peek_page(self, data, length);
     case COMMAND_HIGHLIGHT: return handle_highlight(self, data, length);
+    case COMMAND_WATCH_LOCALE:
+        if (!self->connected || length != 6U || !read_u32(data + 2)) return false;
+        self->locale_watch = read_u32(data + 2);
+        self->locale_sent = 0xffU;
+        sync_locale(self);
+        return true;
     case COMMAND_CLOSE:
         if (length != 6U || read_u32(data + 2) != self->session) return false;
         reset_private_data(self);
@@ -1284,6 +1359,44 @@ static bool receive_message(novel_reader_t *self, const uint8_t *data,
         return true;
     default: return false;
     }
+}
+
+static void style_black_panel(novel_reader_t *self, gm_plugin_lvgl_obj_t *panel)
+{
+    self->ui->obj_clear_flag(panel, GM_PLUGIN_LVGL_FLAG_SCROLLABLE);
+    self->ui->style_set(panel, GM_PLUGIN_LVGL_STYLE_BG_COLOR,
+                        color(0x00U), GM_PLUGIN_LVGL_SELECTOR_MAIN);
+    self->ui->style_set(panel, GM_PLUGIN_LVGL_STYLE_BG_OPA,
+                        number(GM_PLUGIN_LVGL_OPA_COVER),
+                        GM_PLUGIN_LVGL_SELECTOR_MAIN);
+    self->ui->style_set(panel, GM_PLUGIN_LVGL_STYLE_PAD_TOP,
+                        number(0), GM_PLUGIN_LVGL_SELECTOR_MAIN);
+    self->ui->style_set(panel, GM_PLUGIN_LVGL_STYLE_PAD_BOTTOM,
+                        number(0), GM_PLUGIN_LVGL_SELECTOR_MAIN);
+    self->ui->style_set(panel, GM_PLUGIN_LVGL_STYLE_PAD_LEFT,
+                        number(0), GM_PLUGIN_LVGL_SELECTOR_MAIN);
+    self->ui->style_set(panel, GM_PLUGIN_LVGL_STYLE_PAD_RIGHT,
+                        number(0), GM_PLUGIN_LVGL_SELECTOR_MAIN);
+    self->ui->style_set(panel, GM_PLUGIN_LVGL_STYLE_BORDER_WIDTH,
+                        number(0), GM_PLUGIN_LVGL_SELECTOR_MAIN);
+    self->ui->style_set(panel, GM_PLUGIN_LVGL_STYLE_RADIUS,
+                        number(0), GM_PLUGIN_LVGL_SELECTOR_MAIN);
+    self->ui->style_set(panel, GM_PLUGIN_LVGL_STYLE_OUTLINE_WIDTH,
+                        number(0), GM_PLUGIN_LVGL_SELECTOR_MAIN);
+}
+
+static void style_exit_text(novel_reader_t *self, gm_plugin_lvgl_obj_t *label,
+                            const gm_plugin_lvgl_font_t *font, int16_t y, uint8_t shade)
+{
+    gm_plugin_lvgl_style_value_t value = {0};
+    value.ptr = font;
+    self->ui->style_set(label, GM_PLUGIN_LVGL_STYLE_TEXT_FONT, value, GM_PLUGIN_LVGL_SELECTOR_MAIN);
+    self->ui->style_set(label, GM_PLUGIN_LVGL_STYLE_TEXT_ALIGN,
+                        number(GM_PLUGIN_LVGL_TEXT_ALIGN_CENTER), GM_PLUGIN_LVGL_SELECTOR_MAIN);
+    self->ui->style_set(label, GM_PLUGIN_LVGL_STYLE_TEXT_COLOR,
+                        color(shade), GM_PLUGIN_LVGL_SELECTOR_MAIN);
+    self->ui->obj_set_size(label, 320, self->ui->font_get_line_height(font));
+    self->ui->obj_align(label, GM_PLUGIN_LVGL_ALIGN_CENTER, 0, y);
 }
 
 static gm_plugin_result_t create_ui(novel_reader_t *self)
@@ -1308,34 +1421,24 @@ static gm_plugin_result_t create_ui(novel_reader_t *self)
     self->page[1] = self->ui->label_create(self->viewport);
     self->icon[0] = self->ui->line_create(self->root);
     self->icon[1] = self->ui->line_create(self->root);
-    self->exit_label = self->ui->label_create(self->root);
-    self->exit_arc = self->ui->arc_create(self->root);
+    /* Last child covers the complete reader without changing its visibility flags. */
+    self->exit_panel = self->ui->obj_create(self->root);
+    if (!self->exit_panel) return GM_PLUGIN_ENOMEM;
+    self->ui->obj_add_flag(self->exit_panel, GM_PLUGIN_LVGL_FLAG_HIDDEN);
+    style_black_panel(self, self->exit_panel);
+    self->ui->obj_set_size(self->exit_panel, display.width, display.height);
+    self->ui->obj_set_pos(self->exit_panel, 0, 0);
+    self->exit_arc = self->ui->arc_create(self->exit_panel);
+    self->exit_digit = self->ui->label_create(self->exit_panel);
+    self->exit_label = self->ui->label_create(self->exit_panel);
+    self->exit_hint = self->ui->label_create(self->exit_panel);
     if (self->chapter_label == 0 || self->footer == 0 || self->viewport == 0 ||
         self->page[0] == 0 || self->page[1] == 0 ||
         self->icon[0] == 0 || self->icon[1] == 0 ||
-        self->exit_label == 0 || self->exit_arc == 0)
+        !self->exit_label || !self->exit_arc || !self->exit_digit || !self->exit_hint)
         return GM_PLUGIN_ENOMEM;
     calculate_layout(self);
-    self->ui->obj_clear_flag(self->viewport, GM_PLUGIN_LVGL_FLAG_SCROLLABLE);
-    self->ui->style_set(self->viewport, GM_PLUGIN_LVGL_STYLE_BG_COLOR,
-                        color(0x00U), GM_PLUGIN_LVGL_SELECTOR_MAIN);
-    self->ui->style_set(self->viewport, GM_PLUGIN_LVGL_STYLE_BG_OPA,
-                        number(GM_PLUGIN_LVGL_OPA_COVER),
-                        GM_PLUGIN_LVGL_SELECTOR_MAIN);
-    self->ui->style_set(self->viewport, GM_PLUGIN_LVGL_STYLE_PAD_TOP,
-                        number(0), GM_PLUGIN_LVGL_SELECTOR_MAIN);
-    self->ui->style_set(self->viewport, GM_PLUGIN_LVGL_STYLE_PAD_BOTTOM,
-                        number(0), GM_PLUGIN_LVGL_SELECTOR_MAIN);
-    self->ui->style_set(self->viewport, GM_PLUGIN_LVGL_STYLE_PAD_LEFT,
-                        number(0), GM_PLUGIN_LVGL_SELECTOR_MAIN);
-    self->ui->style_set(self->viewport, GM_PLUGIN_LVGL_STYLE_PAD_RIGHT,
-                        number(0), GM_PLUGIN_LVGL_SELECTOR_MAIN);
-    self->ui->style_set(self->viewport, GM_PLUGIN_LVGL_STYLE_BORDER_WIDTH,
-                        number(0), GM_PLUGIN_LVGL_SELECTOR_MAIN);
-    self->ui->style_set(self->viewport, GM_PLUGIN_LVGL_STYLE_RADIUS,
-                        number(0), GM_PLUGIN_LVGL_SELECTOR_MAIN);
-    self->ui->style_set(self->viewport, GM_PLUGIN_LVGL_STYLE_OUTLINE_WIDTH,
-                        number(0), GM_PLUGIN_LVGL_SELECTOR_MAIN);
+    style_black_panel(self, self->viewport);
     self->ui->label_set_long_mode(self->chapter_label,
                                   GM_PLUGIN_LVGL_LABEL_CLIP);
     self->ui->style_set(self->chapter_label, GM_PLUGIN_LVGL_STYLE_TEXT_ALIGN,
@@ -1372,16 +1475,11 @@ static gm_plugin_result_t create_ui(novel_reader_t *self)
                             number(3), GM_PLUGIN_LVGL_SELECTOR_MAIN);
         self->ui->obj_add_flag(self->icon[i], GM_PLUGIN_LVGL_FLAG_HIDDEN);
     }
-    self->ui->obj_set_size(self->exit_label, 180, 30);
-    self->ui->obj_align(self->exit_label, GM_PLUGIN_LVGL_ALIGN_CENTER, 0, 34);
-    self->ui->style_set(self->exit_label, GM_PLUGIN_LVGL_STYLE_TEXT_ALIGN,
-                        number(GM_PLUGIN_LVGL_TEXT_ALIGN_CENTER),
-                        GM_PLUGIN_LVGL_SELECTOR_MAIN);
-    self->ui->style_set(self->exit_label, GM_PLUGIN_LVGL_STYLE_TEXT_COLOR,
-                        color(0xFFU), GM_PLUGIN_LVGL_SELECTOR_MAIN);
-    self->ui->obj_add_flag(self->exit_label, GM_PLUGIN_LVGL_FLAG_HIDDEN);
-    self->ui->obj_set_size(self->exit_arc, 52, 52);
-    self->ui->obj_align(self->exit_arc, GM_PLUGIN_LVGL_ALIGN_CENTER, 0, -18);
+    style_exit_text(self, self->exit_digit, self->ui->font_large, -46, 0xffU);
+    style_exit_text(self, self->exit_label, self->ui->font_default, 28, 0xffU);
+    style_exit_text(self, self->exit_hint, self->ui->font_default, 68, 0x90U);
+    self->ui->obj_set_size(self->exit_arc, 80, 80);
+    self->ui->obj_align(self->exit_arc, GM_PLUGIN_LVGL_ALIGN_CENTER, 0, -46);
     self->ui->arc_set_range(self->exit_arc, 0, EXIT_HOLD_MS);
     self->ui->arc_set_value(self->exit_arc, 0);
     self->ui->style_set(self->exit_arc, GM_PLUGIN_LVGL_STYLE_ARC_WIDTH,
@@ -1394,7 +1492,6 @@ static gm_plugin_result_t create_ui(novel_reader_t *self)
                         color(0xFFU), GM_PLUGIN_LVGL_SELECTOR_INDICATOR);
     self->ui->style_set(self->exit_arc, GM_PLUGIN_LVGL_STYLE_OPA,
                         number(0), GM_PLUGIN_LVGL_SELECTOR_KNOB);
-    self->ui->obj_add_flag(self->exit_arc, GM_PLUGIN_LVGL_FLAG_HIDDEN);
     self->ui->label_set_text(self->chapter_label, "");
     self->ui->label_set_text(self->footer, "");
     return GM_PLUGIN_OK;
@@ -1406,7 +1503,8 @@ static gm_plugin_result_t on_start(void *opaque)
     if (call_result != GM_PLUGIN_OK) return call_result;
     novel_reader_t *self = opaque;
     self->display_hidden = 0U;
-    self->chinese = read_chinese(self);
+    self->chinese = read_locale(self) == LOCALE_CHINESE;
+    self->locale_watch = 0U;
     self->locale_elapsed = 0U;
     self->pause_indicated = false;
     self->notice_elapsed = 0U;
@@ -1417,6 +1515,7 @@ static gm_plugin_result_t on_start(void *opaque)
     self->playing = 0U;
     self->connected = 1U;
     self->session = 0U;
+    self->exit_token = 0U;
     self->exit_sources = 0U;
     return create_ui(self);
 }
@@ -1424,19 +1523,25 @@ static gm_plugin_result_t on_start(void *opaque)
 static void on_loop(void *opaque, uint32_t elapsed_ms)
 {
     novel_reader_t *self = opaque;
+    if (self->exit_token) {
+        if (!self->connected || elapsed_ms >= EXIT_ACK_MS - self->exit_elapsed) {
+            finish_exit(self);
+            return;
+        }
+        self->exit_elapsed += elapsed_ms;
+        if (elapsed_ms >= self->exit_retry_ms) {
+            self->exit_retry_ms = EXIT_RETRY_MS;
+            (void)send_action_for(self, ACTION_EXIT, self->exit_token);
+        } else self->exit_retry_ms -= elapsed_ms;
+        return;
+    }
     sync_call_ui(self, elapsed_ms);
     self->locale_elapsed += elapsed_ms > 1000U ? 1000U : elapsed_ms;
     if (self->locale_elapsed >= 1000U) {
-        uint8_t chinese = read_chinese(self);
         self->locale_elapsed = 0U;
-        if (chinese != self->chinese) {
-            self->chinese = chinese;
-            self->exit_seconds = 0xffU;
-            if (self->session != 0U && self->chapter_title[0] == '\0')
-                self->ui->label_set_text(self->chapter_label, chinese ? "全文" : "Full Text");
-        }
+        sync_locale(self);
     }
-    if (!s_call_ui.active && !self->display_hidden && self->narration_state == 0U &&
+    if (!s_call_ui.active && !self->display_hidden && !self->exit_sources && self->narration_state == 0U &&
         s_call_ui.redraw_pending) {
         /* Finish acknowledging any in-flight transfer, then request the
          * current image again. Retry if the existing BT queue is busy. */
@@ -1468,8 +1573,11 @@ static void on_loop(void *opaque, uint32_t elapsed_ms)
     if (self->exit_sources != 0U) {
         self->exit_elapsed += elapsed_ms;
         if (self->exit_elapsed >= EXIT_HOLD_MS) {
-            reset_private_data(self);
-            self->host->app_exit();
+            self->ui->arc_set_value(self->exit_arc, EXIT_HOLD_MS);
+            self->ui->label_set_text(self->exit_digit, "");
+            self->ui->label_set_text(self->exit_label, self->chinese ? "正在退出" : "Exiting");
+            self->ui->label_set_text(self->exit_hint, "");
+            begin_exit(self);
             return;
         }
         self->ui->arc_set_value(self->exit_arc, (int16_t)self->exit_elapsed);
@@ -1518,6 +1626,7 @@ static bool handle_button(novel_reader_t *self,
 {
     gm_plugin_button_t button = event->data.button.button;
     gm_plugin_button_action_t action = event->data.button.action;
+    if (self->exit_token) return true;
     if (button == GM_PLUGIN_BUTTON_PRIMARY) {
         if (action == GM_PLUGIN_BUTTON_ACTION_SINGLE) {
             if (self->narration_state != 0U) {
@@ -1557,9 +1666,8 @@ static bool handle_button(novel_reader_t *self,
     case GM_PLUGIN_BUTTON_RIGHT: send_action(self, ACTION_NEXT_CHAPTER); break;
     case GM_PLUGIN_BUTTON_BACK:
     case GM_PLUGIN_BUTTON_HOME:
-        reset_private_data(self);
-        self->host->app_exit();
-        break;
+        begin_exit(self);
+        return true;
     default: return false;
     }
     send_progress(self);
@@ -1580,6 +1688,7 @@ static bool on_event(void *opaque, const gm_plugin_event_t *event)
     if (event->type == GM_PLUGIN_EVENT_CONNECTION) {
         self->connected = event->data.connection.connected ? 1U : 0U;
         if (self->connected == 0U) {
+            self->locale_watch = 0U;
             reset_private_data(self);
             self->session = 0U;
             self->total_bytes = 0U;
@@ -1593,6 +1702,9 @@ static bool on_event(void *opaque, const gm_plugin_event_t *event)
 static void on_suspend(void *opaque)
 {
     novel_reader_t *self = opaque;
+    self->ui->obj_add_flag(self->exit_panel, GM_PLUGIN_LVGL_FLAG_HIDDEN);
+    self->exit_sources = 0U;
+    self->exit_token = 0U;
     reset_private_data(self);
     self->session = 0U;
     self->total_bytes = 0U;
@@ -1608,6 +1720,8 @@ static void on_stop(void *opaque)
 {
     example_call_ui_stop(&s_call_ui);
     novel_reader_t *self = opaque;
+    self->locale_watch = 0U;
+    self->exit_token = 0U;
     reset_private_data(self);
     self->session = 0U;
     self->total_bytes = 0U;
@@ -1619,6 +1733,7 @@ static void on_stop(void *opaque)
     self->footer = 0;
     self->page[0] = self->page[1] = 0;
     self->icon[0] = self->icon[1] = 0;
+    self->exit_panel = self->exit_digit = self->exit_hint = 0;
     self->exit_label = 0;
     self->exit_arc = 0;
 }

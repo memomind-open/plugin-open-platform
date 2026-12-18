@@ -29,6 +29,7 @@ export const readerAction = Object.freeze({
   nextChapter: 2,
   bookmark: 3,
   toggleNarration: 4,
+  exit: 5,
 });
 
 export function encodeOpen({
@@ -153,6 +154,15 @@ export function encodeHighlight(session, range) {
   return data;
 }
 
+// This token identifies a connection, not a book: the first guide depends on it.
+export function encodeLocaleRequest(token) {
+  if (!Number.isInteger(token) || token < 1 || token > 0xffffffff)
+    throw new RangeError('Invalid locale token');
+  const data = Uint8Array.of(PROTOCOL_VERSION, 11, 0, 0, 0, 0);
+  new DataView(data.buffer).setUint32(2, token);
+  return data;
+}
+
 export function decodeReaderEvent(bytes) {
   if (!(bytes instanceof Uint8Array) || bytes.length < 6 || bytes[0] !== PROTOCOL_VERSION) {
     throw new Error('Invalid novel reader event');
@@ -160,6 +170,9 @@ export function decodeReaderEvent(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const event = bytes[1];
   const session = view.getUint32(2);
+  if (event === 9 && bytes.length === 7 && session !== 0 && bytes[6] <= 2) {
+    return { type: 'locale', token: session, language: [undefined, 'zh-CN', 'en'][bytes[6]] };
+  }
   if (event === 8 && bytes.length === 7 && session !== 0 && bytes[6] <= 1) {
     return { type: 'callUi', session, active: bytes[6] === 1 };
   }

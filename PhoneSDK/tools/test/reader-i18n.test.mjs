@@ -1,7 +1,76 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { language, translate, localizeStatic, messages } from '../../examples/novel-reader/reader-i18n.js';
+import { language, translate, localizeStatic, messages, createLocaleSync } from '../../examples/novel-reader/reader-i18n.js';
+import { encodeLocaleRequest, decodeReaderEvent } from '../../examples/novel-reader/reader-protocol.js';
+import { guideForLanguage } from '../../examples/novel-reader/reader-guides.js';
+
+test('locale messages have an independent nonzero token and a bounded language code', () => {
+  assert.deepEqual([...encodeLocaleRequest(0x12345678)], [1,11,18,52,86,120]);
+  for (const token of [0, -1, 0x100000000, 1.5]) assert.throws(() => encodeLocaleRequest(token));
+  const event = (...data) => decodeReaderEvent(Uint8Array.of(1,9,...data));
+  assert.deepEqual(event(18,52,86,120,2), {type:'locale',token:0x12345678,language:'en'});
+  assert.equal(event(0,0,0,1,1).language,'zh-CN');
+  assert.equal(event(0,0,0,1,0).language,undefined);
+  for (const bytes of [[0,0,0,0,1],[0,0,0,1],[0,0,0,1,3],[0,0,0,1,1,1]])
+    assert.throws(() => event(...bytes));
+});
+
+test('glasses choose the initial guide and UI; stale messages cannot override a reconnect', async () => {
+  const phone = {language:'zh-CN'};
+  const sent = [], labels = [];
+  const sync = createLocaleSync(token => sent.push(token), () => labels.push(translate('Library',language(phone))));
+  try {
+    const ready = sync.request(7);
+    await Promise.resolve();
+    assert.deepEqual(sent,[7]);
+    sync.accept({token:7,language:'en'});
+    await ready;
+    assert.equal(guideForLanguage(language(phone)),guideForLanguage('en'));
+    assert.equal(labels.at(-1),'Library');
+    sync.accept({token:7,language:'zh-CN'});
+    assert.equal(language({language:'en'}),'zh-CN');
+    assert.equal(labels.at(-1),'我的书架');
+    sync.accept({token:7,language:undefined});
+    assert.equal(language({language:'en'}),'en');
+    sync.accept({token:7,language:'en'});
+    sync.reset();
+    assert.equal(language(phone),'zh-CN');
+    const reconnect = sync.request(8);
+    sync.accept({token:7,language:'en'});
+    assert.equal(language(phone),'zh-CN');
+    sync.accept({token:8,language:'en'});
+    await reconnect;
+    assert.equal(language(phone),'en');
+  } finally { sync.reset(); }
+});
+
+test('missing companion retries once, unblocks startup and accepts a late reply', async () => {
+  const tasks = new Map();
+  const timers = {
+    setTimeout(fn,ms) { tasks.set(ms,fn); return ms; },
+    clearTimeout(ms) { tasks.delete(ms); },
+  };
+  let attempts = 0;
+  const sync = createLocaleSync(() => { attempts++; throw new Error('busy'); }, () => {}, timers);
+  try {
+    const ready = sync.request(9);
+    await Promise.resolve();
+    await tasks.get(600)();
+    tasks.get(1500)();
+    await ready;
+    assert.equal(attempts,2);
+    assert.equal(tasks.size,0);
+    assert.equal(language({language:'en'}),'en');
+    sync.accept({token:9,language:'zh-CN'});
+    assert.equal(language({language:'en'}),'zh-CN');
+    const pending = sync.request(10);
+    sync.reset();
+    await pending;
+    assert.equal(tasks.size,0);
+    assert.equal(language({language:'en'}),'en');
+  } finally { sync.reset(); }
+});
 
 test('Chinese variants follow the primary system language; all others fall back to English', () => {
   for (const tag of ['zh','zh-CN','zh-TW','ZH_hant']) assert.equal(language({language:tag}),'zh-CN');
