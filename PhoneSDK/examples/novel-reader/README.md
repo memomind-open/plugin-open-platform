@@ -2,6 +2,16 @@
 
 # Smart Reader Web plugin
 
+## Calls during narration (0.4.45 / glasses v26)
+
+On firmware with call UI notifications, the glasses report the overlay opening
+and closing. Both engines pause. Only previously playing narration resumes
+after the call, following an 800 ms media-route delay. Edge replaces its Web
+Audio output and reuses the decoded passage and queue. If autoplay is blocked,
+tap Continue Narration. On older firmware or if sound is still missing, tap
+Read from Current Position to reopen the output. Ordinary backgrounding is not
+a phone call. The phone still accepts protocol 1.8 without these notifications.
+
 ## Text-only narration (0.4.41 / glasses v23)
 
 While narration is preparing, playing or paused, the phone skips EPUB image
@@ -164,12 +174,17 @@ auto-start, and disabling the switch stops speech. Errors do not auto-retry.
 The current spoken-passage preview on the phone has been removed; playback and
 loading controls and the ordinary book preview remain.
 
-**Show novel on glasses** defaults on and is saved independently. Turning it off
-hides novel text, chapter/progress labels, notices and image rendering without
+**Auto-read** and **Display on glasses** cannot both be off. Enable one before
+disabling the other. Declining automatic narration or restoring older settings
+with both switches off enables the display instead of starting speech.
+
+**Display on glasses** defaults on. Turning it off
+hides novel text, chapter/progress labels and image rendering without
 stopping speech. Internal layout/text synchronization continues so enabling it
 shows the current tracked position. This is content visibility, not hardware
-screen power control or exiting the glasses plugin. Long-hold exit feedback
-remains available. Current EPUB images are requested again when revealed.
+screen power control or exiting the glasses plugin. Playback and bookmark
+icons (glasses v27) briefly appear even when the text is hidden. Long-hold
+exit feedback remains available. Current EPUB images are requested again when revealed.
 
 ### Faster Edge start and loading feedback (0.4.14)
 

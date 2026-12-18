@@ -23,8 +23,8 @@ function fixture() {
     setStatus(message, error) { if (error) errors.push(message); },
     readEpubImage: async () => ({ alt: 'test' }), renderGray4Frame: async () => new Uint8Array(48),
     gm: { plugin: { async sendMessage(channel, data) { sent.push(data[1]); } } },
-    phonePreview: { classList: { toggle() {} } }, follow: { cancel() {} },
-    updateNarrationHighlight() {}, syncNarrationState() {}, t: text => text,
+    phonePreview: { classList: { toggle() {} } }, follow: { cancel() {} }, callRecovery: { cancel() {} },
+    updateNarrationHighlight() {}, updateDirectoryPosition() {}, syncNarrationState() {}, t: text => text,
     element: () => ({ classList: { toggle() {} }, setAttribute() {} }), speechAllowed: true,
     renderReader() {}, scheduleSave() {}, syncChapter() {}, tryAutoNarration() {},
   };

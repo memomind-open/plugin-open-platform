@@ -159,6 +159,9 @@ export function decodeReaderEvent(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const event = bytes[1];
   const session = view.getUint32(2);
+  if (event === 8 && bytes.length === 7 && session !== 0 && bytes[6] <= 1) {
+    return { type: 'callUi', session, active: bytes[6] === 1 };
+  }
   if ((event === 6 || event === 7) && bytes.length === 18) {
     return { type: event === 7 ? 'pagePreview' : 'followReady', session, requestId: view.getUint32(6),
       offset: view.getUint32(10), endOffset: view.getUint32(14) };

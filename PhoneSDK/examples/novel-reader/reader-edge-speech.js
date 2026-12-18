@@ -18,26 +18,49 @@ export function mapBoundaries(text, boundaries) {
 // Two bounded passages maximum; no persistent audio cache or native channel.
 export function createEdgeSpeech(env = globalThis, synthesize = startSynthesis) {
   let context, current, queue = [], timer, disposed = false, unlockError, unlocking;
-  let paused = false, transition = 0;
+  let paused = false, transition = 0, staleOutput = false;
   const voices = EDGE_VOICES.map(voice => ({ ...voice, voiceURI: `edge:${voice.name}`,
     localService: false }));
   const AudioContext = env.AudioContext || env.webkitAudioContext;
+  // An Android call can leave a running Web Audio clock connected to a silent
+  // output. Keep the decoded buffers, but never reuse that output or node.
+  function invalidateOutput() {
+    staleOutput = true;
+    if (!current) return;
+    env.clearTimeout(timer);
+    const entry = current;
+    current = null;
+    entry.elapsed = Math.max(0, context.currentTime - entry.startedAt);
+    stopNode(entry);
+  }
   function unlock() {
     if (disposed || !AudioContext) return Promise.resolve(false);
     try {
+      if (staleOutput || context?.state === 'closed') {
+        const previous = context;
+        context = unlocking = undefined;
+        staleOutput = false;
+        if (previous && previous.state !== 'closed') void previous.close().catch(() => {});
+      }
       context ??= new AudioContext();
+      const output = context;
       // Must be invoked directly from the user's Read/Continue gesture.
-      const pending = Promise.resolve(context.resume()).then(() => !disposed && context.state === 'running',
-        error => { unlockError = error; return false; });
+      const pending = Promise.resolve(output.resume()).then(() =>
+        !disposed && output === context && !staleOutput && output.state === 'running',
+        error => { if (output === context) unlockError = error; return false; });
       unlocking = pending;
       void pending.then(() => { if (unlocking === pending) unlocking = undefined; });
       return pending;
     } catch (error) { unlockError = error; return Promise.resolve(false); }
   }
+  function stopNode(entry) {
+    if (entry.node) { entry.node.onended = null; try { entry.node.stop(); } catch {} entry.node.disconnect(); }
+    entry.node = null;
+  }
   function release(entry) {
     entry.cancelled = true;
     entry.job?.cancel();
-    if (entry.node) { entry.node.onended = null; try { entry.node.stop(); } catch {} entry.node.disconnect(); }
+    stopNode(entry);
     entry.buffer = null;
   }
   function cancel() {
@@ -46,7 +69,7 @@ export function createEdgeSpeech(env = globalThis, synthesize = startSynthesis) 
     env.clearTimeout(timer);
     const entries = queue; queue = []; current = null;
     entries.forEach(release);
-    if (context?.state === 'suspended' && !disposed) void unlock();
+    if (context?.state === 'suspended' && !disposed && !staleOutput) void unlock();
   }
   function fail(entry, error) {
     if (entry.cancelled || disposed) return;
@@ -78,24 +101,27 @@ export function createEdgeSpeech(env = globalThis, synthesize = startSynthesis) 
       if (context.state !== 'running') throw new Error('Audio is blocked. Tap Continue to enable playback.');
       const node = entry.node = context.createBufferSource();
       node.buffer = entry.buffer; node.connect(context.destination);
-      const started = context.currentTime;
-      let boundary = 0;
+      const started = entry.startedAt = context.currentTime - (entry.elapsed ?? 0);
+      let boundary = entry.nextBoundary ?? 0;
       const tick = () => {
-        if (current !== entry || entry.cancelled || paused) return;
+        if (current !== entry || entry.node !== node || entry.cancelled || paused) return;
         const time = context.currentTime - started;
         while (boundary < entry.boundaries.length && entry.boundaries[boundary].time <= time)
           item.onboundary?.({ charIndex: entry.boundaries[boundary++].index });
+        entry.nextBoundary = boundary;
         timer = env.setTimeout(tick, 50);
       };
       entry.tick = tick;
       node.onended = () => {
-        if (current !== entry || entry.cancelled) return;
+        if (current !== entry || entry.node !== node || entry.cancelled) return;
         env.clearTimeout(timer);
         queue.shift(); current = null; node.disconnect(); entry.buffer = null;
         item.onend?.();
         pump();
       };
-      node.start(); item.onstart?.(); tick();
+      node.start(0, entry.elapsed ?? 0);
+      if (entry.elapsed === undefined) item.onstart?.();
+      tick();
     } catch (error) { fail(entry, error); }
   }
   const speechSynthesis = {
@@ -119,7 +145,7 @@ export function createEdgeSpeech(env = globalThis, synthesize = startSynthesis) 
     },
     speak(item) {
       if (disposed) throw new Error('Edge TTS disposed');
-      if (!context) unlock();
+      if (!context || staleOutput) unlock();
       if (!context) throw unlockError || new Error('Web Audio is unavailable');
       if (queue.length >= 2) throw new Error('Speech queue is full');
       const entry = { item, cancelled: false, stage: 'Preparing speech…' };
@@ -147,8 +173,8 @@ export function createEdgeSpeech(env = globalThis, synthesize = startSynthesis) 
     env: { speechSynthesis, SpeechSynthesisUtterance: class { constructor(text) { this.text = text; } },
       setTimeout: env.setTimeout.bind(env), clearTimeout: env.clearTimeout.bind(env),
       performance: env.performance, speechStartTimeout: 75000, prefetchBeforeStart: true },
-    unlock,
-    isUnlocked: () => !disposed && context?.state === 'running',
-    dispose() { cancel(); disposed = true; void context?.close().catch(() => {}); },
+    unlock, invalidateOutput,
+    isUnlocked: () => !disposed && !staleOutput && context?.state === 'running',
+    dispose() { disposed = true; cancel(); void context?.close().catch(() => {}); },
   };
 }

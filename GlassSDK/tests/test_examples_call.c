@@ -15,7 +15,10 @@ static unsigned t_follow_acks;
 static unsigned t_layout_calls, t_layout_at_ack, t_window_requests, t_windows_at_ack;
 static uint8_t t_preview_ack[18];
 static unsigned t_narration_toggles, t_image_requests;
+static unsigned t_call_reports;
+static uint8_t t_call_packet[7];
 static unsigned t_child_hides, t_child_shows;
+static const char *t_reader_text;
 #endif
 #ifdef TEST_WEB
 static uint8_t t_last_status[20];
@@ -55,7 +58,13 @@ static void t_clear(gm_plugin_lvgl_obj_t *o, gm_plugin_lvgl_flag_t f)
     if (o != t_root_get() && (f & GM_PLUGIN_LVGL_FLAG_HIDDEN)) ++t_child_shows;
 #endif
 }
-static void t_text(gm_plugin_lvgl_obj_t *o, const char *v) { (void)o; (void)v; }
+static void t_text(gm_plugin_lvgl_obj_t *o, const char *v)
+{
+    (void)o; (void)v;
+#ifdef TEST_READER
+    if (strcmp(v, "全文")==0 || strcmp(v, "Full Text")==0) t_reader_text=v;
+#endif
+}
 static void t_mode(gm_plugin_lvgl_obj_t *o, gm_plugin_lvgl_label_mode_t v) { (void)o; (void)v; }
 static void t_range(gm_plugin_lvgl_obj_t *o, int16_t a, int16_t b)
 { (void)o; (void)a; (void)b; }
@@ -143,6 +152,11 @@ static gm_plugin_result_t t_unlock(const gm_plugin_rect_t *r, bool p)
 static gm_plugin_result_t t_send(gm_plugin_bt_channel_t c, const void *d, uint32_t n)
 {
 #ifdef TEST_READER
+    if (c == READER_EVENT_CHANNEL && n == sizeof(t_call_packet) &&
+        ((const uint8_t *)d)[1] == EVENT_CALL_UI) {
+        memcpy(t_call_packet, d, n);
+        ++t_call_reports;
+    }
     if (c == READER_EVENT_CHANNEL && n == 11U &&
         ((const uint8_t *)d)[1] == EVENT_ACTION &&
         ((const uint8_t *)d)[6] == ACTION_TOGGLE_NARRATION)
@@ -342,6 +356,22 @@ int main(void)
     write_u16(narration+7,1);
     assert(receive_message(&reader,narration,sizeof(narration)));
     assert(reader.narration_state==1 && !reader.playing);
+    assert(t_call_reports==0);
+    t_notify(true);
+    t_send_result=GM_PLUGIN_EBUSY;
+    plugin.on_loop(plugin.context,1);
+    assert(t_call_reports==1 && !reader.call_reported);
+    t_send_result=GM_PLUGIN_OK;
+    plugin.on_loop(plugin.context,249);
+    assert(t_call_reports==1);
+    plugin.on_loop(plugin.context,1);
+    assert(t_call_reports==2 && reader.call_reported && t_call_packet[0]==1 &&
+           read_u32(t_call_packet+2)==7 && t_call_packet[6]==1);
+    plugin.on_loop(plugin.context,100);
+    assert(t_call_reports==2);
+    t_notify(false);
+    plugin.on_loop(plugin.context,1);
+    assert(t_call_reports==3 && !reader.call_reported && t_call_packet[6]==0);
     gm_plugin_event_t click={0}; click.type=GM_PLUGIN_EVENT_BUTTON;
     click.data.button.button=GM_PLUGIN_BUTTON_PRIMARY;
     click.data.button.action=GM_PLUGIN_BUTTON_ACTION_SINGLE;
@@ -360,15 +390,23 @@ int main(void)
     uint32_t position=visible_offset(&reader);
     assert(receive_message(&reader,narration,9));
     assert(reader.display_hidden && reader.narration_state==2);
-    assert(t_child_hides==hides+4 && !t_hidden);
+    assert(t_child_hides==hides+5 && !t_hidden); /* body, chapter, progress, two strokes */
     assert(draw_image_tile(&reader,t_pixels,0,1,300,true)==GM_PLUGIN_OK);
     assert(t_locks==locks); /* Late image tiles cannot repaint the hidden novel. */
-    show_notice(&reader,"Bookmark Added"); assert(t_child_shows==shows);
-    show_notice(&reader,"Paused");
+    click.data.button.action=GM_PLUGIN_BUTTON_ACTION_DOUBLE;
+    t_send_result=GM_PLUGIN_EBUSY;
+    assert(handle_button(&reader,&click));
+    assert(t_child_shows==shows && !reader.notice_elapsed);
+    t_send_result=GM_PLUGIN_OK;
+    assert(handle_button(&reader,&click));
     assert(t_child_shows==shows+1 && reader.notice_elapsed==NOTICE_DURATION_MS);
-    assert(reader.display_hidden && strcmp(reader.notice_text,"Paused")==0);
-    show_notice(&reader,"Playing");
-    assert(t_child_shows==shows+2 && reader.display_hidden);
+    assert(reader.display_hidden && reader.narration_state==2 && visible_offset(&reader)==position);
+    shows=t_child_shows;
+    show_notice(&reader,ICON_PAUSE);
+    assert(t_child_shows==shows+2 && reader.notice_elapsed==NOTICE_DURATION_MS);
+    assert(reader.display_hidden && reader.pause_indicated);
+    show_notice(&reader,ICON_PLAY);
+    assert(t_child_shows==shows+3 && reader.display_hidden && !reader.pause_indicated);
     shows=t_child_shows;
     write_u16(narration+7,1);assert(receive_message(&reader,narration,9));
     assert(!reader.display_hidden && t_child_shows==shows+3);
@@ -403,12 +441,10 @@ int main(void)
     t_language="ZH_hant"; assert(read_chinese(&reader)==1);
     t_language="zh-CN"; plugin.on_loop(plugin.context,1000);
     assert(reader.chinese==1);
-    assert(strcmp(notice_translation(&reader,"Playing"),"正在阅读")==0);
-    assert(strcmp(notice_translation(&reader,"Paused"),"已暂停")==0);
-    assert(strcmp(notice_translation(&reader,"Bookmark Added"),"已添加书签")==0);
+    assert(t_reader_text && strcmp(t_reader_text,"全文")==0);
     t_language="en-US"; plugin.on_loop(plugin.context,1000);
     assert(reader.chinese==0);
-    assert(strcmp(notice_translation(&reader,"Playing"),"Playing")==0);
+    assert(strcmp(t_reader_text,"Full Text")==0);
     t_language="zho"; assert(read_chinese(&reader)==0);
     t_language="zh"; t_locale_result=GM_PLUGIN_ESTATE; assert(read_chinese(&reader)==0);
     t_locale_result=GM_PLUGIN_OK;

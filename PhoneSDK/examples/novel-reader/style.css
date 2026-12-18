@@ -77,6 +77,22 @@ button.primary:disabled { background: rgb(0 0 0 / 18%); color: white; }
 .status { text-align: center; }
 .status.error { padding: 12px; border-radius: 12px; }
 #status { margin-top: -8px; }
+#output-hint {
+  position: fixed;
+  z-index: 2;
+  left: 50%;
+  bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 40px);
+  padding: 12px 18px;
+  border-radius: 12px;
+  background: var(--primary);
+  color: white;
+  font-size: 14px;
+  text-align: center;
+  pointer-events: none;
+}
 
 /* Keep the book picker reachable without pushing the open book below the fold. */
 .topbar { display: grid; margin-bottom: -8px; }
@@ -195,7 +211,7 @@ progress::-moz-progress-bar { background: var(--primary); }
 .switch input:checked { background: var(--primary); }
 .switch input:checked::before { transform: translateX(18px); }
 .switch input:disabled { opacity: .4; }
-.speech-actions, .audio-start-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.speech-actions, .dialog-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
 #speech-preview { display: flex; align-items: center; justify-content: center; gap: 8px; grid-column: 1 / -1; }
 #speech-preview:not(.primary) { background: transparent; }
 .speech-actions button { border-radius: 1000px; padding-inline: 8px; }
@@ -242,12 +258,27 @@ dialog {
 }
 dialog::backdrop { background: rgb(0 0 0 / 40%); }
 .reader-picker-list, .dialog-list { max-height: 58vh; overflow: auto; overscroll-behavior: contain; margin-top: 12px; }
+.chapter-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.chapter-item[aria-current="location"] { color: #c63229; font-weight: 600; }
+.chapter-item svg { width: 18px; height: 18px; color: #c63229; fill: currentColor; }
 .bookmark-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
 .bookmark-open { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dialog-list .bookmark-delete { min-width: 64px; text-align: center; }
 #audio-start-description { margin-top: 12px; }
-.audio-start-actions { margin-top: 20px; }
-.audio-start-actions button { padding: 10px; border-radius: 1000px; }
+.dialog-actions { margin-top: 20px; }
+.dialog-actions button { padding: 10px; border-radius: 1000px; }
+#delete-book-dialog { max-width: 360px; padding: 0; text-align: center; }
+#delete-book-dialog form { padding: 24px 20px 20px; }
+#delete-book-name {
+  margin-top: 12px;
+  max-height: 4.5em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-weight: 500;
+}
+#delete-book-description { margin-top: 8px; color: rgb(0 0 0 / 62%); font-size: 14px; }
+.dialog-actions .confirm-delete { color: white; background: #c63229; }
+.dialog-actions .confirm-delete:active { background: #a32922; }
 @media (max-width: 359px) {
   .layout { padding-inline: 12px; }
   .panel { padding-inline: 12px; }

@@ -51,6 +51,8 @@ test('guide-only startup honors saved narration and voice settings, including No
   const voices = { edge: '["edge:en-US-GuyNeural","en-US-GuyNeural","en-US",false]',
     system: '["local","Local Voice","zh-CN",true]' };
   for (const saved of [undefined, { engine: 'edge', voices, autoNarration: false },
+    { engine: 'edge', voices, autoNarration: false, glassesDisplay: false },
+    { engine: 'edge', voices, autoNarration: true, glassesDisplay: false },
     { engine: 'system', voices, autoNarration: false }, { engine: 'system', voices, autoNarration: true }]) {
     const storage = new Map([['engine', saved]]);
     const lang = saved?.engine === 'system' ? 'zh-CN' : 'en';
@@ -64,6 +66,7 @@ test('guide-only startup honors saved narration and voice settings, including No
       async openBook(id) { opened = id; context.current = await context.database.getMetadata(id); },
       VOICE_STORAGE_KEY: 'legacy', ENGINE_STORAGE_KEY: 'engine', engineVoices: { system: '', edge: '' },
       waitWithTimeout: promise => promise, validVoicePreference, voiceDisposed: false, renderVoices() {},
+      saveEngine() { storage.set('engine', { autoNarration: context.autoNarration, glassesDisplay: context.glassesDisplay }); },
       systemSynth: {}, edgeSpeech: { env: {} }, reportNarration() {}, narrator: { dispose() {} },
       createNarrator: () => ({ state: 'idle', setVoice(value) { selected = value; }, setRate() {} }),
       element: () => ({ value: 1, showModal() { prompts++; } }), setStatus(message) { assert.fail(message); },
@@ -75,6 +78,9 @@ test('guide-only startup honors saved narration and voice settings, including No
     assert.equal(opened, guideForLanguage(lang).fileId);
     context.tryAutoNarration();
     assert.equal(prompts, saved?.autoNarration === false ? 0 : 1);
+    assert.equal(context.glassesDisplay, saved?.glassesDisplay !== false || saved.autoNarration === false);
+    if (saved?.glassesDisplay === false && !saved.autoNarration)
+      assert.deepEqual(storage.get('engine'), { autoNarration: false, glassesDisplay: true });
     assert.equal(selected, saved ? voices[saved.engine] : '');
     assert.equal(context.voicePreference, selected);
   }
@@ -108,7 +114,9 @@ test('guides cannot be removed; only a confirmed file deletion closes the readin
     chapters: [{ title: 'Start', byteOffset: 0 }] }, { writeIndex: true });
   const context = {
     database, gm, currentSession: 7, currentFile: file, currentOffset: 0, saveTimer: undefined,
-    t: text => text, confirm() { calls.push('confirm'); return true; },
+    t: text => text, voiceDisposed: false, confirmBookRemoval(title) {
+      assert.equal(title, book.title); calls.push('confirm'); return true;
+    },
     element: () => button, setStatus: (...args) => notices.push(args),
     narrator: { stop() { calls.push('stop'); } }, cancelImageTransfers() {}, clearTimeout,
     renderReader() {}, closePdfReader() {}, reloadBooks() {}, READER_CHANNEL: 20050, encodeClose: id => id,
@@ -127,6 +135,17 @@ test('guides cannot be removed; only a confirmed file deletion closes the readin
   context.current = book; // An imported file with the same name is not a built-in guide.
   context.updateDeleteButton();
   assert.equal(button.hidden, false);
+  const confirmRemoval = context.confirmBookRemoval;
+  context.confirmBookRemoval = () => false;
+  await context.removeCurrentBook(button);
+  assert.deepEqual(calls, []);
+  assert.equal(context.current, book);
+  assert.equal(context.currentSession, 7);
+  context.confirmBookRemoval = () => { context.current = GUIDES[0]; return true; };
+  await context.removeCurrentBook(button);
+  assert.deepEqual(calls, []);
+  context.current = book;
+  context.confirmBookRemoval = confirmRemoval;
   for (outcome of [false, new Error('Permission denied')]) {
     await context.removeCurrentBook(button);
     assert.equal(button.disabled, false);
@@ -146,4 +165,37 @@ test('guides cannot be removed; only a confirmed file deletion closes the readin
   assert.equal(context.currentSession, 0);
   assert.equal(values.size, 0);
   assert.deepEqual(notices.at(-1), ['File removed from the phone library.']);
+});
+
+test('book removal requires an explicit Delete every time, never a stale confirmation or backdrop tap', async () => {
+  const base = new URL('../../examples/novel-reader/', import.meta.url);
+  const js = await readFile(new URL('plugin.js', base), 'utf8');
+  const html = await readFile(new URL('index.html', base), 'utf8');
+  const markup = html.match(/<dialog id="delete-book-dialog"[\s\S]*?<\/dialog>/)[0];
+  assert.match(markup, /<form method="dialog">/);
+  assert.match(markup, /value="cancel" autofocus>Cancel/);
+  assert.match(markup, /value="delete"[^>]*>Delete/);
+  const name = {}, listeners = {};
+  const prompt = {
+    addEventListener(type, callback) { listeners[type] = callback; },
+    showModal() { this.open = true; },
+    close(value = this.returnValue) { this.open = false; this.returnValue = value; listeners.close(); },
+  };
+  const context = { element: id => id === '#delete-book-dialog' ? prompt : name };
+  runInNewContext(js.slice(js.indexOf('function confirmBookRemoval('), js.indexOf('async function removeCurrentBook(')), context);
+  const title = '<img src=x> Contents';
+  const first = context.confirmBookRemoval(title);
+  assert.equal(name.textContent, title);
+  assert.equal(await context.confirmBookRemoval('other'), false);
+  prompt.close('delete');
+  assert.equal(await first, true);
+  const back = context.confirmBookRemoval(title);
+  prompt.close();
+  assert.equal(await back, false);
+  const outside = context.confirmBookRemoval(title);
+  listeners.click({ target: name, currentTarget: prompt });
+  assert.equal(prompt.open, true);
+  listeners.click({ target: prompt, currentTarget: prompt });
+  assert.equal(await outside, false);
+  assert.equal(name.textContent, '');
 });

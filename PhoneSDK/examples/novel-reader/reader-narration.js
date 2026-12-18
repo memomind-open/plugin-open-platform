@@ -286,6 +286,9 @@ export function createNarrator(env = globalThis, report = () => {}, beforeSpeak)
       };
       item.onend = () => {
         if (run !== generation || utterance !== item) return;
+        // Some system voices report an interrupted utterance as ended. Do not
+        // advance the book or commit a prefetched passage during a call.
+        if (state === 'paused') { cancel(); return; }
         env.clearTimeout(timer); env.clearTimeout(progressTimer);
         position(spokenChunk.text.length);
         utterance = null;

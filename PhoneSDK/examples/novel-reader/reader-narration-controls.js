@@ -12,6 +12,48 @@ export function toggleNarration(narrator, canResume, unlock = () => {}) {
   return true;
 }
 
+// CALL_UI refers to the glasses' phone overlay, never to ordinary app hiding.
+export function createCallRecovery(env, canResume, onBlocked) {
+  let pending, timer;
+  function cancel() {
+    env.clearTimeout(timer);
+    pending = undefined;
+  }
+  function changed(active, session, narrator, edge) {
+    if (active) {
+      const interrupted = narrator.state === 'playing';
+      const repeated = pending?.session === session && pending.owner === narrator;
+      cancel();
+      if (interrupted) narrator.pause();
+      // Even an already paused Edge queue needs a new route on manual Continue.
+      if (narrator.state !== 'paused') return;
+      edge?.invalidateOutput();
+      if (interrupted || repeated) pending = { session, owner: narrator };
+      return;
+    }
+    const request = pending;
+    if (!request || request.session !== session || request.owner !== narrator || request.ending) return;
+    request.ending = true;
+    const valid = () => pending === request && narrator.state === 'paused' && canResume(session, narrator);
+    // Allow the phone to switch from the call route back to media output.
+    timer = env.setTimeout(async () => {
+      if (!valid()) return;
+      if (edge) {
+        const blocked = () => {
+          if (!valid()) return;
+          cancel();
+          onBlocked();
+        };
+        timer = env.setTimeout(blocked, 3000);
+        const ready = await edge.unlock();
+        if (!ready) { blocked(); return; }
+      }
+      if (valid()) { cancel(); narrator.resume(); }
+    }, 800);
+  }
+  return { changed, cancel };
+}
+
 // Serialize state acknowledgements. Superseded sessions/states never enter a
 // new book. A failed send is retryable on the next report or glasses action.
 export function createNarrationStateSync(send, isCurrent, onError) {

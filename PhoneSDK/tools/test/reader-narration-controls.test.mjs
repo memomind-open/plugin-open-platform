@@ -2,9 +2,58 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
-import { toggleNarration, createNarrationStateSync, shouldAutoNarrate } from '../../examples/novel-reader/reader-narration-controls.js';
+import { toggleNarration, createCallRecovery, createNarrationStateSync, shouldAutoNarrate } from '../../examples/novel-reader/reader-narration-controls.js';
 import { createNarrator } from '../../examples/novel-reader/reader-narration.js';
-import { encodeControl, readerControl, readerAction } from '../../examples/novel-reader/reader-protocol.js';
+import { decodeReaderEvent, encodeControl, readerControl, readerAction } from '../../examples/novel-reader/reader-protocol.js';
+
+test('call overlay events require an exact payload, a live session and a boolean state', () => {
+  const data = Uint8Array.of(1,8,0,0,0,7,1);
+  assert.deepEqual(decodeReaderEvent(data), { type:'callUi', session:7, active:true });
+  assert.throws(() => decodeReaderEvent(data.slice(0,6)));
+  assert.throws(() => decodeReaderEvent(Uint8Array.of(...data,0)));
+  data[6]=2; assert.throws(() => decodeReaderEvent(data));
+  data[6]=0; assert.equal(decodeReaderEvent(data).active,false);
+  data[5]=0; assert.throws(() => decodeReaderEvent(data));
+});
+
+test('system TTS resumes only an interrupted session, never a manual pause, stop or replacement', async () => {
+  let timer, calls = [], session = 7;
+  const env = { setTimeout(fn, ms) { assert.equal(ms,800); timer=fn; }, clearTimeout() { timer=null; } };
+  const recovery = createCallRecovery(env, id => id === session, () => assert.fail('system TTS needs no Web Audio'));
+  const narrator = { state:'playing', pause(){ calls.push('pause'); this.state='paused'; },
+    resume(){ calls.push('resume'); this.state='playing'; } };
+  const notify = active => recovery.changed(active,7,narrator,null);
+  notify(true); notify(true); notify(false);
+  assert.deepEqual(calls,['pause']);
+  await timer();
+  assert.deepEqual(calls,['pause','resume']);
+  narrator.state='paused'; notify(true); notify(false); assert.equal(timer,null);
+  narrator.state='playing'; notify(true); notify(false);
+  const stale=timer; recovery.cancel(); await stale();
+  assert.equal(narrator.state,'paused');
+  narrator.state='playing'; notify(true); notify(false); session=8; await timer();
+  assert.equal(narrator.state,'paused');
+  recovery.cancel();
+  narrator.state='playing'; notify(true); narrator.state='idle'; notify(false); await timer();
+  assert.equal(narrator.state,'idle');
+});
+
+test('interrupted system voice ending during a call resumes at the last word without turning the page',async()=>{
+  const spoken=[], positions=[];
+  let finish;
+  const env={setTimeout:fn=>{finish=fn;return 1;},clearTimeout(){},SpeechSynthesisUtterance:class{constructor(text){this.text=text;}},
+    speechSynthesis:{speak:item=>spoken.push(item),pause(){},resume(){},cancel(){},getVoices:()=>[]}};
+  const narrator=createNarrator(env);
+  const recovery=createCallRecovery(env,()=>true,()=>assert.fail());
+  narrator.start({next:()=>({text:'first second',offset:0,endOffset:12}),progress:(_,index)=>positions.push(index)});
+  spoken[0].onstart();spoken[0].onboundary({charIndex:6});
+  recovery.changed(true,7,narrator,null);
+  spoken[0].onend();
+  assert.equal(narrator.state,'paused');assert.equal(positions.at(-1),6);
+  recovery.changed(false,7,narrator,null);await finish();
+  assert.equal(spoken[1].text,'second');
+  narrator.dispose();
+});
 
 test('startup rechecks readiness after visibility/lifecycle changes without overriding manual pause',async()=>{
   const script=await readFile(new URL('../../examples/novel-reader/plugin.js',import.meta.url),'utf8');
@@ -34,7 +83,7 @@ test('screen hiding and suspended lifecycle keep narration playing; failure stil
   let visibility,lifecycle,pauses=0,starts=0;
   const context={audioPromptDecision:'enabled',speechAllowed:true,
     document:{hidden:true,addEventListener(name,fn){visibility=fn;}},
-    gm:{on(name,fn){lifecycle=fn;}},
+    gm:{on(name,fn){lifecycle=fn;}},callRecovery:{cancel(){}},
     narrator:{state:'playing',pause(){pauses++;this.state='paused';},refresh(){}},
     tryAutoNarration(){starts++;},updateNarrationAvailability(){},renderVoices(){}};
   const visibilityBlock=script.match(/document.addEventListener\('visibilitychange', \(\) => \{[\s\S]*?\n\}\);/)[0];
@@ -85,6 +134,7 @@ test('confirmation unlocks inside click before async start; decline saves automa
   const context={element:id=>nodes.get(id),voiceDisposed:false,speechAllowed:true,document:{hidden:false},
     speechEngine:'edge',edgeSpeech:{unlock(){calls.push('unlock');return new Promise(done=>{resolve=done;});}},
     audioPromptDecision:'pending',autoNarration:true,autoStartSession:7,
+    glassesDisplay:true,syncGlassesDisplay(){calls.push('display');},
     tryAutoNarration(){calls.push('start');},renderVoices(){calls.push('render');},saveEngine(){calls.push('save');}};
   runInNewContext(block,context);
   nodes.get('#audio-start-enable').listeners.click();
@@ -93,9 +143,47 @@ test('confirmation unlocks inside click before async start; decline saves automa
   calls.length=0;nodes.get('#audio-start-decline').listeners.click();
   assert.equal(context.autoNarration,false);assert.equal(context.autoStartSession,0);
   assert.equal(context.audioPromptDecision,'declined');assert.deepEqual(calls,['close','render','save']);
-  context.autoNarration=true;
+  context.autoNarration=true;context.glassesDisplay=false;calls.length=0;
   nodes.get('#audio-start-dialog').listeners.cancel({preventDefault(){calls.push('prevent');}});
-  assert.equal(context.autoNarration,false);assert.ok(calls.includes('prevent'));
+  assert.equal(context.autoNarration,false);assert.equal(context.glassesDisplay,true);
+  assert.deepEqual(calls,['prevent','display','close','render','save']);
+});
+test('disabling the only enabled output changes neither playback nor saved settings',async()=>{
+  const script=await readFile(new URL('../../examples/novel-reader/plugin.js',import.meta.url),'utf8');
+  const block=script.slice(script.indexOf('let outputHintTimer;'),script.indexOf('function renderVoices('));
+  const saved=[],sent=[],audio=[],hint={hidden:true};
+  const input=()=>({checked:true,addEventListener(name,handler){this[name]=handler;}});
+  const speech=input(),display=input();
+  const nodes={'#speech-auto':speech,'#glasses-display':display,'#output-hint':hint};
+  let expire;
+  const context={
+    element:id=>nodes[id],t:text=>text,setTimeout(fn){expire=fn;},clearTimeout(){expire=undefined;},
+    autoNarration:true,glassesDisplay:true,speechEngine:'edge',current:null,currentSession:7,
+    displaySync:Promise.resolve(),connected:true,voiceDisposed:false,readerControl,encodeControl,READER_CHANNEL:1,
+    gm:{plugin:{sendMessage:async(_,data)=>sent.push(data.at(-1))}},
+    saveEngine(){saved.push([context.autoNarration,context.glassesDisplay]);},
+    narrator:{stop:()=>audio.push('stop')},edgeSpeech:{unlock:()=>audio.push('unlock')},
+  };
+  runInNewContext(block,context);
+  async function toggle(target) {
+    target.checked=!target.checked;
+    await target.change({target});
+    await context.displaySync;
+    assert.equal(target.checked,target===speech?context.autoNarration:context.glassesDisplay);
+    assert.ok(speech.checked || display.checked);
+  }
+  await toggle(display);
+  await toggle(speech);
+  assert.deepEqual(audio,[]);assert.equal(hint.hidden,false);assert.match(hint.textContent,/glasses/);
+  expire();assert.equal(hint.hidden,true);
+  await toggle(display);
+  await toggle(speech);
+  await toggle(display);
+  assert.deepEqual(audio,['stop']);assert.equal(hint.hidden,false);assert.match(hint.textContent,/Auto-read/);
+  await toggle(speech);
+  assert.equal(hint.hidden,true);assert.deepEqual(audio,['stop','unlock']);
+  assert.deepEqual(saved,[[true,false],[true,true],[false,true],[true,true]]);
+  assert.deepEqual(sent,[0,1]);
 });
 test('state sync serializes mode acknowledgements, rejects stale sessions and retries failures',async()=>{
   const sent=[],errors=[];let session=7,fail=false;

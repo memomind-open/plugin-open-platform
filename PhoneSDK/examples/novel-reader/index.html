@@ -172,13 +172,26 @@
       <p id="status" class="status" role="status">Initializing local library…</p>
     </main>
 
+    <p id="output-hint" role="status" hidden></p>
     <dialog id="audio-start-dialog" aria-labelledby="audio-start-title" aria-describedby="audio-start-description">
       <h2 id="audio-start-title">Enable narration?</h2>
       <p id="audio-start-description">Start reading this book aloud? Online voices require an internet connection and send the text to the speech provider.</p>
-      <div class="audio-start-actions">
+      <div class="dialog-actions">
         <button id="audio-start-decline" type="button">Not now</button>
         <button id="audio-start-enable" type="button" class="primary">Enable narration</button>
       </div>
+    </dialog>
+
+    <dialog id="delete-book-dialog" aria-labelledby="delete-book-title" aria-describedby="delete-book-name delete-book-description">
+      <form method="dialog">
+        <h2 id="delete-book-title">Delete book?</h2>
+        <p id="delete-book-name" dir="auto"></p>
+        <p id="delete-book-description">Your reading progress and bookmarks will also be deleted. This can't be undone.</p>
+        <div class="dialog-actions">
+          <button type="submit" value="cancel" autofocus>Cancel</button>
+          <button type="submit" value="delete" class="confirm-delete">Delete</button>
+        </div>
+      </form>
     </dialog>
 
     <dialog id="list-dialog" aria-labelledby="dialog-title">
