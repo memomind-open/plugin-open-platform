@@ -88,6 +88,17 @@ export const FILE_PROFILE = Object.freeze({
   supportsRanges: true,
 });
 
+export const NETWORK_WEBSOCKET_PROFILE = Object.freeze({
+  schemes: Object.freeze(['wss']),
+  maxConnections: 4,
+  maxSendBytes: 64 * 1024,
+  maxReceiveBytes: 256 * 1024,
+  maxHeaderCount: 16,
+  binaryEncoding: 'base64',
+  defaultTimeoutMs: 15000,
+  maxTimeoutMs: 30000,
+});
+
 export const METHOD_NAMES = Object.freeze([
   'runtime.ready',
   'runtime.ping',
@@ -118,6 +129,9 @@ export const METHOD_NAMES = Object.freeze([
   'plugin.sendMessage',
   'audio.openCapture',
   'audio.stopCapture',
+  'network.websocket.connect',
+  'network.websocket.send',
+  'network.websocket.close',
   'location.getCurrentPosition',
   'location.watchPosition',
   'location.clearWatch',
@@ -130,6 +144,10 @@ export const EVENT_NAMES = Object.freeze([
   'device.connection',
   'plugin.message',
   'audio.captureState',
+  'network.websocket.open',
+  'network.websocket.message',
+  'network.websocket.error',
+  'network.websocket.close',
   'location.position',
   'location.error',
   'runtime.lifecycleChanged',
@@ -149,6 +167,11 @@ export const ERROR_CODES = Object.freeze([
   'NO_AUDIO',
   'BUFFER_OVERFLOW',
   'QUOTA_EXCEEDED',
+  'RESOURCE_LIMIT_EXCEEDED',
+  'NETWORK_BLOCKED',
+  'HANDSHAKE_FAILED',
+  'CONNECT_TIMEOUT',
+  'CONNECTION_CLOSED',
   'TIMEOUT',
   'DEVICE_DISCONNECTED',
   'CAPABILITY_UNAVAILABLE',
@@ -163,6 +186,7 @@ export const CAPABILITIES = Object.freeze({
   rawImuDefaultEnabled: false,
   pluginMessaging: PLUGIN_MESSAGE_PROFILE,
   files: FILE_PROFILE,
+  networkWebSocket: NETWORK_WEBSOCKET_PROFILE,
 });
 
 export function isMethodName(value) {

@@ -10,6 +10,53 @@
 - `runtime.getCapabilities`
 - `runtime.getLifecycleState`
 
+## Controlled WebSocket
+
+Use the existing `network` permission. Check support for the current session
+before opening a connection. The SDK uses the App Bridge and leaves the
+browser's native WebSocket unchanged.
+
+```js
+if (await gm.network.isWebSocketSupported()) {
+  const socket = gm.network.createWebSocket('wss://example.org/stream', {
+    headers: { 'X-Client': 'reader' },
+    protocols: ['stream-v1'],
+    timeoutMs: 15000,
+  });
+  socket.binaryType = 'arraybuffer';
+  socket.onopen = () => socket.send('start');
+  socket.onmessage = ({ data }) => {
+    if (data === 'done') socket.close(1000, 'done');
+  };
+  socket.onerror = ({ code, httpStatus }) => console.warn(code, httpStatus);
+}
+```
+
+Support means `runtime.getCapabilities().methods` includes
+`network.websocket.connect`. Check `networkWebSocket` on the same capability
+result for limits. Browser Studio and older hosts can lack this method.
+Plugins that need no custom headers on these hosts can use the browser API
+when permitted. Do not retry a denied Bridge request over another transport.
+
+The factory returns a socket immediately in `CONNECTING`. The host accepts
+public `wss://` targets, up to 16 headers, four concurrent connections per
+runtime and a handshake timeout of 1–30000 ms (default 15000). Supply
+subprotocols through `protocols`. The host reserves handshake headers such
+as `Host`, `Upgrade` and `Sec-WebSocket-*`.
+
+- `network.websocket.connect` returns a socket ID. Wait for `open` before
+  sending. Calling `close()` while connecting cancels the handshake.
+- `send(data)` accepts strings, ArrayBuffers and views up to 65536 bytes per
+  message. The SDK encodes binary messages as Base64 for `network.websocket.send`.
+  Incoming messages are limited to 262144 bytes. Text arrives as a string and
+  binary data as a Blob by default or an ArrayBuffer with `binaryType = 'arraybuffer'`.
+- `close(code, reason)` uses `network.websocket.close`. The code defaults to
+  1000 and may also be 3000–4999. The UTF-8 reason is limited to 123 bytes.
+- Subscribe with `onopen`, `onmessage`, `onerror`, `onclose` or
+  `addEventListener`. Errors provide `code`, `message` and an optional
+  `httpStatus`. A rejected connection request emits an error and one
+  unclean close with code 1006. Avoid logging credentials, URLs or payloads.
+
 ## Storage
 
 - `storage.get`

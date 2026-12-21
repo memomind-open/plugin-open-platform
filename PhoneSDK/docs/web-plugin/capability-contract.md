@@ -43,6 +43,9 @@ for that method, not exemption from runtime/session validation.
 | `plugin.sendMessage` | `device.messaging` |
 | `audio.openCapture` | `audio.capture` |
 | `audio.stopCapture` | `audio.capture` |
+| `network.websocket.connect` | `network` |
+| `network.websocket.send` | `network` |
+| `network.websocket.close` | `network` |
 | `location.getCurrentPosition` | `location.foreground` |
 | `location.watchPosition` | `location.foreground` |
 | `location.clearWatch` | `location.foreground` |
@@ -52,8 +55,11 @@ for that method, not exemption from runtime/session validation.
 There are ten recognized permission names: `storage`, `files.user-selected`,
 `display`, `device.info`, `device.events`, `device.messaging`, `audio.capture`,
 `audio.playback`, `network`, and `location.foreground`. Do not equate the number
-of permissions with the number of methods. `audio.playback` and `network` are
-host/WebView policies, not raw Bluetooth commands in the Bridge registry.
+of permissions with the number of methods. `audio.playback` controls H5 playback.
+The `network` grant covers WebView network access and, on supported hosts,
+[controlled WebSockets](api-reference.md#controlled-websocket). The events
+`network.websocket.open`, `network.websocket.message`, `network.websocket.error`
+and `network.websocket.close` require access to `network.websocket.connect`.
 
 ```json
 {

@@ -332,3 +332,107 @@ test('transport returns bounded word metadata alongside MP3',async()=>{
   socket.onmessage({data:bytes.buffer});socket.onmessage({data:'Path:turn.end\r\n\r\n'});
   assert.deepEqual((await job.promise).boundaries,[{time:1,text:'hello'}]);assert.equal(timers.size,0);
 });
+
+function socketFixture(supported) {
+  const {env, timers} = callTimers();
+  const native = [], bridge = [], sent = [];
+  class Socket {
+    send(data) { sent.push(data); }
+    close() { this.closed = true; }
+  }
+  const network = {
+    isWebSocketSupported: async () => supported,
+    createWebSocket(url, options) {
+      const socket = new Socket();
+      bridge.push({ url, options, socket });
+      return socket;
+    },
+  };
+  const host = {
+    ...env, crypto: webcrypto, Blob,
+    WebSocket: class extends Socket {
+      constructor(...args) { super(); native.push({ args, socket: this }); }
+    },
+  };
+  const start = () => startSynthesis({ text: 'private passage', voice: 'en-US-AriaNeural', network }, host);
+  return { start, network, host, timers, native, bridge, sent };
+}
+
+test('online speech applies its User-Agent only to a supported Bridge and receives MP3 frames', async () => {
+  const f = socketFixture(true);
+  const job = f.start();
+  await settle();
+  assert.equal(f.native.length, 0);
+  assert.equal(f.bridge.length, 1);
+  const { url, options, socket } = f.bridge[0];
+  assert.equal(new URL(url).origin, 'wss://speech.platform.bing.com');
+  assert.deepEqual(options, { headers: {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/159.0.0.0',
+  } });
+  assert.equal(socket.binaryType, 'arraybuffer');
+  socket.onopen();
+  assert.equal(f.sent.length, 2);
+  assert.match(f.sent[0], /Path:speech.config/);
+  assert.match(f.sent[1], /Path:ssml/);
+  const header = new TextEncoder().encode('Path:audio\r\n');
+  socket.onmessage({ data: Uint8Array.of(0, header.length, ...header, 1, 2).buffer });
+  socket.onmessage({ data: 'Path:turn.end\r\n\r\n' });
+  assert.equal((await job.promise).bytes, 2);
+  assert.ok(socket.closed);
+  assert.equal(f.timers.size, 0);
+});
+
+test('Studio and older hosts use native WebSocket without headers when the SDK reports no support', async () => {
+  const f = socketFixture(false);
+  const job = f.start();
+  await settle();
+  assert.equal(f.bridge.length, 0);
+  assert.equal(f.native.length, 1);
+  const { args, socket } = f.native[0];
+  assert.equal(args.length, 1);
+  assert.equal(new URL(args[0]).origin, 'wss://speech.platform.bing.com');
+  assert.equal(socket.binaryType, 'arraybuffer');
+  socket.onclose({ code: 1006, wasClean: false });
+  await assert.rejects(job.promise, /1006/);
+  assert.equal(f.timers.size, 0);
+});
+
+test('cancelling during the capability check cannot start a late synthesis connection', async () => {
+  for (const supported of [true, false]) {
+    const f = socketFixture(supported);
+    const job = f.start();
+    job.cancel();
+    await assert.rejects(job.promise, /cancelled/);
+    assert.equal(f.native.length + f.bridge.length, 0);
+    assert.equal(f.timers.size, 0);
+  }
+});
+
+test('speech logs only the Bridge error code and HTTP status and never retries a denied socket natively', async () => {
+  const f = socketFixture(true), warnings = [], failures = [];
+  const adapter = createEdgeSpeech({
+    ...f.host,
+    console: { warn: (...args) => warnings.push(args.join(' ')) },
+    AudioContext: class {
+      state = 'running';
+      async resume() {}
+      async close() {}
+    },
+  });
+  adapter.setNetwork(f.network);
+  for (const error of [{ code: 'HANDSHAKE_FAILED', httpStatus: 403 }, { code: 'PERMISSION_DENIED' }]) {
+    adapter.env.speechSynthesis.speak({
+      text: 'private passage', lang: 'en-US', rate: 1, onerror: event => failures.push(event.error),
+    });
+    await settle();
+    const { socket, url } = f.bridge.at(-1);
+    socket.onerror({ ...error, message: 'private passage ' + url });
+    await settle();
+    assert.ok(socket.closed);
+    assert.equal(f.timers.size, 0);
+  }
+  assert.deepEqual(warnings, ['Edge TTS WebSocket: HANDSHAKE_FAILED (HTTP 403)', 'Edge TTS WebSocket: PERMISSION_DENIED']);
+  assert.deepEqual(failures, ['Edge TTS: HANDSHAKE_FAILED (HTTP 403)', 'Edge TTS: PERMISSION_DENIED']);
+  assert.equal(f.native.length, 0);
+  adapter.dispose();
+});

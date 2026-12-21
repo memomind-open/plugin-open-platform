@@ -3,6 +3,8 @@ export type BridgeErrorCode =
   | 'FILE_NOT_FOUND' | 'SYSTEM_PERMISSION_DENIED' | 'LOCATION_SERVICE_DISABLED' | 'POSITION_UNAVAILABLE'
   | 'STALE_RUNTIME' | 'METHOD_NOT_FOUND' | 'RATE_LIMITED' | 'BUSY' | 'QUOTA_EXCEEDED'
   | 'AUDIO_BUSY' | 'NO_AUDIO' | 'BUFFER_OVERFLOW'
+  | 'RESOURCE_LIMIT_EXCEEDED' | 'NETWORK_BLOCKED' | 'HANDSHAKE_FAILED'
+  | 'CONNECT_TIMEOUT' | 'CONNECTION_CLOSED'
   | 'TIMEOUT' | 'DEVICE_DISCONNECTED' | 'CAPABILITY_UNAVAILABLE'
   | 'RUNTIME_CLOSED' | 'RUNTIME_REPLACED' | 'INTERNAL_ERROR';
 
@@ -34,6 +36,62 @@ export interface ImageOptions {
 
 export interface PluginMessageResult { sent: boolean; channel: number; payloadBytes: number; }
 export interface PluginMessage { channel: number; data: Uint8Array; }
+
+export interface NetworkWebSocketProfile {
+  schemes: ['wss'];
+  maxConnections: number;
+  maxSendBytes: number;
+  maxReceiveBytes: number;
+  maxHeaderCount: number;
+  binaryEncoding: 'base64';
+  defaultTimeoutMs: number;
+  maxTimeoutMs: number;
+}
+
+export interface RuntimeCapabilities extends Record<string, unknown> {
+  methods: string[];
+  networkWebSocket?: NetworkWebSocketProfile;
+}
+
+export interface NetworkWebSocketOptions {
+  headers?: Record<string, string>;
+  protocols?: string[];
+  timeoutMs?: number;
+}
+
+export interface NetworkWebSocketEventMap {
+  open: Event;
+  message: Event & { data: string | ArrayBuffer | Blob };
+  error: Event & { code: BridgeErrorCode; message: string; httpStatus?: number };
+  close: Event & { code: number; reason: string; wasClean: boolean };
+}
+
+export interface NetworkWebSocket extends EventTarget {
+  readonly CONNECTING: 0;
+  readonly OPEN: 1;
+  readonly CLOSING: 2;
+  readonly CLOSED: 3;
+  readonly readyState: 0 | 1 | 2 | 3;
+  readonly protocol: string;
+  readonly url: string;
+  binaryType: 'blob' | 'arraybuffer';
+  onopen: ((this: NetworkWebSocket, event: Event) => void) | null;
+  onmessage: ((this: NetworkWebSocket, event: NetworkWebSocketEventMap['message']) => void) | null;
+  onerror: ((this: NetworkWebSocket, event: NetworkWebSocketEventMap['error']) => void) | null;
+  onclose: ((this: NetworkWebSocket, event: NetworkWebSocketEventMap['close']) => void) | null;
+  addEventListener<K extends keyof NetworkWebSocketEventMap>(type: K,
+    listener: (this: NetworkWebSocket, event: NetworkWebSocketEventMap[K]) => void,
+    options?: boolean | AddEventListenerOptions): void;
+  addEventListener(type: string, listener: EventListenerOrEventListenerObject | null,
+    options?: boolean | AddEventListenerOptions): void;
+  removeEventListener<K extends keyof NetworkWebSocketEventMap>(type: K,
+    listener: (this: NetworkWebSocket, event: NetworkWebSocketEventMap[K]) => void,
+    options?: boolean | EventListenerOptions): void;
+  removeEventListener(type: string, listener: EventListenerOrEventListenerObject | null,
+    options?: boolean | EventListenerOptions): void;
+  send(data: string | ArrayBuffer | ArrayBufferView): void;
+  close(code?: number, reason?: string): void;
+}
 
 export interface UserFile {
   fileId: string;
@@ -207,7 +265,13 @@ export function createGMPlugin(options?: {
   ready(): Promise<unknown>;
   call(method: string, params?: Record<string, unknown>): Promise<unknown>;
   on(eventName: string, listener: (data: Record<string, unknown>, event: PluginEvent) => void): () => void;
-  runtime: Record<string, (...args: never[]) => Promise<unknown>>;
+  runtime: Record<string, (...args: never[]) => Promise<unknown>> & {
+    getCapabilities(): Promise<RuntimeCapabilities>;
+  };
+  network: {
+    isWebSocketSupported(): Promise<boolean>;
+    createWebSocket(url: string | URL, options?: NetworkWebSocketOptions): NetworkWebSocket;
+  };
   storage: Record<string, (...args: any[]) => Promise<unknown>>;
   files: {
     pick(options?: { extensions?: string[]; allowMultiple?: boolean }): Promise<{ files: UserFile[] }>;

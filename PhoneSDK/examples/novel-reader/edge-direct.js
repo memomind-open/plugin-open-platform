@@ -2,6 +2,7 @@ import { CLIENT_TOKEN, CLIENT_VERSION, edgeToken } from './edge-token.js';
 import { EDGE_VOICES } from './edge-voices.js';
 
 export const VOICES = EDGE_VOICES.map(voice => voice.name);
+const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/159.0.0.0';
 const decoder = new TextDecoder();
 const xml = value => value.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]));
 function uuid(crypto) {
@@ -45,9 +46,7 @@ export function parseFrame(data) {
   return {path:headers.path,type:headers['content-type'],body};
 }
 
-// Deliberately uses the WebView's unmodified WebSocket: no proxy, custom
-// Origin/User-Agent/Cookie, native Bridge network call, or system-TTS fallback.
-export function startSynthesis({text,voice,rate=1,log=()=>{}}, env=globalThis) {
+export function startSynthesis({text,voice,rate=1,log=()=>{},network}, env=globalThis) {
   let socket,settled=false,opened=false,idle,total,resolve,reject;
   let chunks=[],bytes=0,packets=0,boundaries=[];
   const promise=new Promise((a,b)=>{resolve=a;reject=b;});
@@ -62,7 +61,18 @@ export function startSynthesis({text,voice,rate=1,log=()=>{}}, env=globalThis) {
     else { resolve({blob:new env.Blob(chunks,{type:'audio/mpeg'}),bytes,packets,boundaries});chunks=[]; }
   }
   const arm=(ms,label)=>{env.clearTimeout(idle);idle=env.setTimeout(()=>finish(new Error(label)),ms);};
-  try {
+  function failSocket(event) {
+    if (settled) return;
+    // Never log raw errors, headers, service messages or the URL with its query.
+    const { code, httpStatus } = event ?? {};
+    let failure = typeof code === 'string' && /^[A-Z][A-Z_0-9]{0,63}$/.test(code) ? code : 'WebSocket error';
+    if (Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599)
+      failure += ` (HTTP ${httpStatus})`;
+    log('WS_ERROR', failure);
+    finish(new Error(failure));
+  }
+  async function connect() {
+    total=env.setTimeout(()=>finish(new Error('Synthesis exceeded 60 seconds')),60000);
     const messages=requestMessages(text,voice,uuid(env.crypto),Date.now(),rate);
     const url=new URL('wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1');
     url.searchParams.set('TrustedClientToken',CLIENT_TOKEN);
@@ -70,13 +80,21 @@ export function startSynthesis({text,voice,rate=1,log=()=>{}}, env=globalThis) {
     url.searchParams.set('Sec-MS-GEC',edgeToken());
     url.searchParams.set('Sec-MS-GEC-Version',CLIENT_VERSION);
     log('CONNECTING',`speech.platform.bing.com | GEC v2 | ${voice}`);
-    socket=new env.WebSocket(url.toString());socket.binaryType='arraybuffer';
-    arm(15000,'WebSocket connection timed out');
-    total=env.setTimeout(()=>finish(new Error('Synthesis exceeded 60 seconds')),60000);
+    try {
+      const useBridge = typeof network?.createWebSocket === 'function' && await network.isWebSocketSupported?.();
+      if (settled) return;
+      // Give the host's 15 s handshake timeout time to deliver CONNECT_TIMEOUT.
+      arm(useBridge ? 20000 : 15000, 'WebSocket connection timed out');
+      socket = useBridge
+        ? network.createWebSocket(url.toString(), { headers: { 'User-Agent': USER_AGENT } })
+        : new env.WebSocket(url.toString());
+      socket.onerror = useBridge ? failSocket : () => log('WS_ERROR', 'Browser WebSocket error; waiting for close code');
+    } catch (error) { return failSocket(error); }
+    socket.binaryType='arraybuffer';
     socket.onopen=()=>{
       if(settled) return;opened=true;log('OPEN','WebSocket handshake accepted');
       try { for(const message of messages) socket.send(message);log('SENT','Configuration + SSML');arm(30000,'No synthesis data for 30 seconds'); }
-      catch(error) { finish(error); }
+      catch(error) { failSocket(error); }
     };
     socket.onmessage=event=>{
       if(settled) return;
@@ -109,11 +127,11 @@ export function startSynthesis({text,voice,rate=1,log=()=>{}}, env=globalThis) {
         } else throw new Error(`Unexpected service response: ${String(frame.path).slice(0,80)}`);
       } catch(error) { finish(error); }
     };
-    socket.onerror=()=>log('WS_ERROR','Browser hides HTTP status/response headers; wait for close code');
     socket.onclose=event=>{
       log('CLOSE',`code=${event.code}; clean=${event.wasClean}; phase=${opened?'synthesis':'handshake'}; bytes=${bytes}`);
-      finish(new Error(`WebSocket closed (${event.code}) before turn.end; ${bytes} audio bytes. Cause is not exposed by the browser.`));
+      finish(new Error(`WebSocket closed (${event.code}) before turn.end; ${bytes} audio bytes.`));
     };
-  } catch(error) { finish(error); }
+  }
+  void connect().catch(finish);
   return {promise,cancel(){finish(new Error('Test cancelled'));}};
 }
