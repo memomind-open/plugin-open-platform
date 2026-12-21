@@ -27,7 +27,7 @@ window.addEventListener('message', async (message) => {
   }
   if (message.data?.type !== 'gm-plugin:request') return;
   const request = message.data.request;
-  log('REQUEST', { method: request?.method, params: summarizeParams(request?.params) });
+  log('REQUEST', { method: request?.method, params: summarizeParams(request?.params, request?.method) });
   const current = runtime;
   const response = await current.handle(request);
   if (current !== runtime || ['stopped','failed'].includes(current.lifecycleState)) return;
@@ -93,7 +93,8 @@ window.addEventListener('keydown', (event) => {
   runtime.emitGesture(gesture);
 });
 
-function summarizeParams(params) {
+function summarizeParams(params, method) {
+  if (typeof method === 'string' && method.startsWith('network.websocket.')) return '<redacted>';
   if (!params || typeof params !== 'object') return params;
   const summary = { ...params };
   if (typeof summary.dataBase64 === 'string') {

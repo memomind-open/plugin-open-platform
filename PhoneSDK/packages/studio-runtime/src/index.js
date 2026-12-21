@@ -100,7 +100,9 @@ export class StudioRuntime {
         return { version: BRIDGE_VERSION };
       case 'runtime.getCapabilities':
         return {
-          methods: grantedMethods(this.permissions,this.approvals).filter(m=>!m.startsWith('audio.')),
+          methods: grantedMethods(this.permissions, this.approvals).filter(
+            method => !method.startsWith('audio.') && !method.startsWith('network.websocket.'),
+          ),
           storage: 'storage' in this.approvals,
           display: 'display' in this.approvals ? CAPABILITIES.display : [],
           events: this.approvals['device.events']?.types ?? [],
@@ -188,6 +190,10 @@ export class StudioRuntime {
         return { removed: this.subscriptions.delete(requireString(params, 'subscriptionId')) };
       case 'plugin.sendMessage':
         return this.sendPluginMessage(params);
+      case 'network.websocket.connect':
+      case 'network.websocket.send':
+      case 'network.websocket.close':
+        throw new StudioBridgeError('CAPABILITY_UNAVAILABLE', 'Controlled WebSockets are unavailable in Studio');
       case 'audio.openCapture':
       case 'audio.stopCapture':
         throw new StudioBridgeError(

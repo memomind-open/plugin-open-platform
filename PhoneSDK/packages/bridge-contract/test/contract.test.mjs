@@ -12,11 +12,13 @@ import {
   EVENT_NAMES,
   FILE_PROFILE,
   METHOD_NAMES,
+  NETWORK_WEBSOCKET_PROFILE,
   PLUGIN_MESSAGE_PROFILE,
   SCENE_TRANSPORT_PROFILE,
   STREAM_PORT_MESSAGE_TYPE,
   isMethodName,
 } from '../src/index.js';
+import { authorize, grantedMethods } from '../src/permission-policy.js';
 
 test('Bridge v2 contract contains unique methods and events', () => {
   assert.equal(BRIDGE_VERSION, '2.0');
@@ -89,6 +91,36 @@ test('persistent user-file capabilities expose App-owned limits', () => {
     'files.pick', 'files.list', 'files.stat', 'files.openRead',
     'files.getUsage', 'files.delete',
   ]) assert.equal(isMethodName(method), true);
+});
+
+test('controlled WebSocket methods reuse the network grant and match the App profile', () => {
+  const permissions = [{ name: 'network', required: false }];
+  const approved = { network: null };
+  for (const method of ['network.websocket.connect', 'network.websocket.send', 'network.websocket.close']) {
+    assert.ok(isMethodName(method));
+    assert.ok(grantedMethods(permissions, approved).includes(method));
+    assert.ok(!grantedMethods(permissions, {}).includes(method));
+    assert.throws(() => authorize(method, {}, [], {}), { code: 'PERMISSION_DENIED', message: 'UNDECLARED' });
+    assert.throws(() => authorize(method, {}, permissions, {}), { code: 'PERMISSION_DENIED', message: 'NOT_GRANTED' });
+    assert.doesNotThrow(() => authorize(method, {}, permissions, approved));
+  }
+  for (const event of ['open', 'message', 'error', 'close']) {
+    assert.ok(EVENT_NAMES.includes(`network.websocket.${event}`));
+  }
+  for (const code of ['NETWORK_BLOCKED', 'RESOURCE_LIMIT_EXCEEDED', 'HANDSHAKE_FAILED', 'CONNECT_TIMEOUT', 'CONNECTION_CLOSED']) {
+    assert.ok(ERROR_CODES.includes(code));
+  }
+  assert.equal(CAPABILITIES.networkWebSocket, NETWORK_WEBSOCKET_PROFILE);
+  assert.deepEqual(NETWORK_WEBSOCKET_PROFILE, {
+    schemes: ['wss'],
+    maxConnections: 4,
+    maxSendBytes: 65536,
+    maxReceiveBytes: 262144,
+    maxHeaderCount: 16,
+    binaryEncoding: 'base64',
+    defaultTimeoutMs: 15000,
+    maxTimeoutMs: 30000,
+  });
 });
 
 test('reference device profile matches the public glasses geometry', () => {

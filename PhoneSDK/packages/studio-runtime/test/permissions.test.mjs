@@ -10,6 +10,18 @@ test('dispatcher denies undeclared and refused calls without side effects',async
  assert.equal((await call(r,'location.getCurrentPosition')).error.message,'UNDECLARED');
  assert.equal((await call(r,'private.method')).error.code,'METHOD_NOT_FOUND');
 });
+test('Studio does not advertise or proxy controlled WebSockets even with network approval', async () => {
+  const permissions = [{ name: 'network', required: false }];
+  const granted = new StudioRuntime({ renderer, permissions, approvals: { network: null } });
+  const denied = new StudioRuntime({ renderer, permissions });
+  const capabilities = (await call(granted, 'runtime.getCapabilities')).result;
+  assert.equal('networkWebSocket' in capabilities, false);
+  assert.ok(!capabilities.methods.some(method => method.startsWith('network.websocket.')));
+  for (const method of ['network.websocket.connect', 'network.websocket.send', 'network.websocket.close']) {
+    assert.equal((await call(granted, method)).error.code, 'CAPABILITY_UNAVAILABLE');
+    assert.equal((await call(denied, method)).error.code, 'PERMISSION_DENIED');
+  }
+});
 test('location is simulated and visibility invalidates watches',async()=>{
  const r=new StudioRuntime({renderer,permissions:[{name:'location.foreground',required:false}],approvals:{'location.foreground':null}});
  const position=(await call(r,'location.getCurrentPosition')).result;

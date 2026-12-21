@@ -263,13 +263,15 @@ The list shows locale and gender. Original role identities and automatic default
 listing is not a guarantee of permanent service availability or a playback test
 of every voice. No catalog request is required at plugin startup.
 
-Edge connects directly by browser WebSocket to Microsoft's read-aloud service;
-there is no custom server or native channel. It needs optional network permission,
-audio playback permission, and an App whose GeckoView UA is compatible with that
-service (the appended-Edge-UA diagnostic App was tested separately). Stock App
-versions may reject the handshake. The unofficial endpoint has no availability
-guarantee. Errors stop speech with a retry message; select System TTS to recover
-without a network connection. This does not imply all system voices are offline.
+Since 0.4.55, online narration checks for `network.websocket.connect` before
+each connection. Supported Apps connect to Microsoft's read-aloud service
+through the Bridge with a User-Agent scoped to that handshake. Browser Studio
+and older Apps use the browser's native WebSocket with its default headers.
+Online narration needs the optional network grant and audio playback permission.
+A denied Bridge request stops synthesis without a native retry. The error log
+can include a Bridge code and HTTP status, such as `HANDSHAKE_FAILED (HTTP 403)`.
+The unofficial endpoint may reject either connection. Select System TTS to
+use the phone's speech engine instead.
 
 Edge sends the current passage and one prefetched passage to Microsoft. Each
 passage is bounded to 1200 Unicode code points and 3 MiB compressed audio; decoded
@@ -466,5 +468,5 @@ controls, and privacy cleanup.
 Build the Web plugin package from `PhoneSDK`:
 
 ```sh
-node tools/build-mmpkg.mjs examples/novel-reader dist/novel-reader-0.4.27.mmpkg
+node tools/build-mmpkg.mjs examples/novel-reader dist/novel-reader-0.4.55.mmpkg
 ```

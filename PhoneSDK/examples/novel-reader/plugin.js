@@ -1550,6 +1550,7 @@ async function initializeBridge() {
   try {
     gm = createGMPlugin();
     await waitWithTimeout(gm.ready(), 8000, 'Bridge bootstrap timed out');
+    edgeSpeech.setNetwork(gm.network);
     speechAllowed = true;
     updateNarrationAvailability();
     gm.on('runtime.lifecycleChanged', ({ state }) => {

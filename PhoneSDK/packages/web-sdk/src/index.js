@@ -4,6 +4,7 @@ import {
   AUDIO_PROFILE,
   BRIDGE_VERSION,
   EVENT_NAMES,
+  NETWORK_WEBSOCKET_PROFILE,
   PLUGIN_MESSAGE_PROFILE,
   STREAM_PORT_MESSAGE_TYPE,
 } from '@memomind/gm-plugin-bridge-contract';
@@ -378,20 +379,30 @@ export function createGMPlugin({
 } = {}) {
   let sequence = 0;
   let bootstrapData;
+  let closed = false;
+  const sockets = new Set();
   const eventListeners = new Map(EVENT_NAMES.map((name) => [name, new Set()]));
 
-  const ensureBootstrap = async () => {
-    bootstrapData = transport.currentBootstrap?.() ?? bootstrapData ??
-      await transport.waitForBootstrap();
-    return bootstrapData;
-  };
+  function endSockets(release) {
+    return [...sockets].map(dispose => dispose(release)).filter(Boolean);
+  }
 
   transport.subscribeBootstrap?.((value) => {
+    const replaced = bootstrapData && (bootstrapData.sessionToken !== value.sessionToken ||
+      bootstrapData.runtimeGeneration !== value.runtimeGeneration);
     bootstrapData = value;
+    if (replaced) endSockets();
   });
 
   const call = async (method, params = {}) => {
-    const bootstrap = await ensureBootstrap();
+    let bootstrap = transport.currentBootstrap?.() ?? bootstrapData;
+    if (!closed && !bootstrap) bootstrap = await transport.waitForBootstrap();
+    if (closed) throw new GMPluginError('RUNTIME_CLOSED', 'Bridge transport closed');
+    bootstrapData = bootstrap;
+    return sendRequest(bootstrap, method, params);
+  };
+
+  function sendRequest(bootstrap, method, params) {
     const request = {
       version: BRIDGE_VERSION,
       sessionToken: bootstrap.sessionToken,
@@ -416,10 +427,13 @@ export function createGMPlugin({
         },
       );
     });
-  };
+  }
 
   transport.subscribe((event) => {
-    if (!bootstrapData || event.runtimeGeneration !== bootstrapData.runtimeGeneration) return;
+    if (closed || !bootstrapData || event.runtimeGeneration !== bootstrapData.runtimeGeneration) return;
+    if (event.name === 'runtime.lifecycleChanged' && ['stopped', 'failed'].includes(event.data?.state)) {
+      endSockets();
+    }
     const listeners = eventListeners.get(event.name);
     if (!listeners) return;
     for (const listener of listeners) listener(event.data, event);
@@ -524,10 +538,7 @@ export function createGMPlugin({
   };
 
   return {
-    ready: async () => {
-      await ensureBootstrap();
-      return call('runtime.ready');
-    },
+    ready: () => call('runtime.ready'),
     call,
     on,
     runtime: {
@@ -541,6 +552,18 @@ export function createGMPlugin({
       set: (key, value) => call('storage.set', { key, value }),
       remove: (key) => call('storage.remove', { key }),
       clear: () => call('storage.clear'),
+    },
+    network: {
+      async isWebSocketSupported() {
+        try {
+          const capabilities = await call('runtime.getCapabilities');
+          return Array.isArray(capabilities?.methods) && capabilities.methods.includes('network.websocket.connect');
+        } catch (error) {
+          if (error?.code === 'METHOD_NOT_FOUND') return false;
+          throw error;
+        }
+      },
+      createWebSocket: (url, options) => createBridgeWebSocket(call, on, sockets, url, options),
     },
     files: {
       pick: ({ extensions, allowMultiple } = {}) =>
@@ -635,7 +658,17 @@ export function createGMPlugin({
       onPosition: (listener) => typedListener(listener, 'location.position'),
       onError: (listener) => typedListener(listener, 'location.error'),
     },
-    close: () => transport.close?.(),
+    close() {
+      if (closed) return;
+      closed = true;
+      // Keep the original session alive just long enough to release pending IDs.
+      const session = bootstrapData;
+      const pending = endSockets(session && (params => {
+        void sendRequest(session, 'network.websocket.close', params).catch(() => {});
+      }));
+      if (pending.length) void Promise.allSettled(pending).then(() => transport.close?.());
+      else transport.close?.();
+    },
   };
 
   function typedListener(listener, eventName, transform = (data) => data) {
@@ -650,6 +683,158 @@ export function createGMPlugin({
       }
     });
   }
+}
+
+function createBridgeWebSocket(call, on, sockets, url, { headers, protocols, timeoutMs } = {}) {
+  const socket = new EventTarget();
+  let readyState = 0;
+  let binaryType = 'blob';
+  let protocol = '';
+  let socketId, closeParams;
+  Object.defineProperties(socket, {
+    CONNECTING: { value: 0 }, OPEN: { value: 1 }, CLOSING: { value: 2 }, CLOSED: { value: 3 },
+    url: { value: String(url) },
+    readyState: { get: () => readyState },
+    protocol: { get: () => protocol },
+    binaryType: {
+      get: () => binaryType,
+      set(value) { if (value === 'arraybuffer' || value === 'blob') binaryType = value; },
+    },
+  });
+
+  const earlyEvents = [];
+  const unsubscribe = ['open', 'message', 'error', 'close'].map((type) => {
+    socket['on' + type] = null;
+    socket.addEventListener(type, (event) => socket['on' + type]?.(event));
+    return on('network.websocket.' + type, (data) => {
+      // The host may deliver an event in the same turn as the ID response.
+      if (socketId) return receive(type, data);
+      // Do not buffer traffic from sockets that were already open before this call.
+      if (type !== 'message' || earlyEvents.some(e => e.type === 'open' && e.data.socketId === data.socketId)) {
+        earlyEvents.push({ type, data });
+      }
+    });
+  });
+  sockets.add(dispose);
+  const connected = call('network.websocket.connect', {
+    url: socket.url,
+    ...(headers === undefined ? {} : { headers }),
+    ...(protocols === undefined ? {} : { protocols }),
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+  }).then((result) => {
+    if (typeof result?.socketId !== 'string' || !result.socketId) {
+      fail(new GMPluginError('INTERNAL_ERROR', 'Host returned an invalid socket ID'));
+      return;
+    }
+    socketId = result.socketId;
+    if (readyState === socket.CLOSED) return;
+    if (closeParams) requestClose();
+    for (const { type, data } of earlyEvents) receive(type, data);
+    earlyEvents.length = 0;
+  }, fail);
+
+  function emit(type, fields) {
+    socket.dispatchEvent(Object.assign(new Event(type), fields));
+  }
+
+  function finish({ code = 1006, reason = '', wasClean = false } = {}) {
+    if (readyState === socket.CLOSED) return;
+    readyState = socket.CLOSED;
+    earlyEvents.length = 0;
+    for (const off of unsubscribe) off();
+    sockets.delete(dispose);
+    emit('close', { code, reason, wasClean });
+  }
+
+  function dispose(release) {
+    if (release && socketId && readyState < socket.CLOSING) release({ socketId });
+    finish();
+    if (!socketId && release) return connected.then(() => {
+      if (socketId) release({ socketId, ...closeParams });
+    });
+  }
+
+  function reportError({ code = 'INTERNAL_ERROR', message = 'WebSocket operation failed', httpStatus } = {}) {
+    emit('error', { code, message, ...(httpStatus === undefined ? {} : { httpStatus }) });
+  }
+
+  // A rejected request, unlike a host error event, may have no following close.
+  function fail(error) {
+    if (readyState === socket.CLOSED) return;
+    readyState = socket.CLOSING;
+    reportError(error);
+    finish();
+  }
+
+  function receive(type, frame) {
+    if (!socketId || frame?.socketId !== socketId || readyState === socket.CLOSED) return;
+    if (type === 'open' && readyState === socket.CONNECTING) {
+      protocol = frame.protocol ?? '';
+      readyState = socket.OPEN;
+      emit('open');
+    } else if (type === 'message' && readyState === socket.OPEN) {
+      let data = frame.data;
+      if (frame.binary) {
+        try {
+          const bytes = Uint8Array.from(globalThis.atob(data), c => c.charCodeAt(0));
+          data = binaryType === 'blob' ? new Blob([bytes]) : bytes.buffer;
+        } catch {
+          socket.close();
+          reportError(new GMPluginError('INVALID_REQUEST', 'Invalid WebSocket binary frame'));
+          return;
+        }
+      }
+      emit('message', { data });
+    } else if (type === 'error') {
+      readyState = socket.CLOSING;
+      reportError(frame);
+    } else if (type === 'close') {
+      finish(frame);
+    }
+  }
+
+  socket.send = (data) => {
+    if (readyState === socket.CONNECTING) throw new DOMException('Socket is connecting', 'InvalidStateError');
+    if (readyState !== socket.OPEN) return;
+    const binary = typeof data !== 'string';
+    if (binary && !(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) {
+      throw new TypeError('Expected a string, ArrayBuffer or ArrayBufferView');
+    }
+    const size = binary ? data.byteLength : new TextEncoder().encode(data).byteLength;
+    if (size > NETWORK_WEBSOCKET_PROFILE.maxSendBytes) {
+      throw new GMPluginError('PAYLOAD_TOO_LARGE', 'WebSocket message exceeds the send limit');
+    }
+    if (binary) {
+      data = encodeBytes(ArrayBuffer.isView(data)
+        ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+        : new Uint8Array(data));
+    }
+    call('network.websocket.send', { socketId, binary, data }).catch((error) => {
+      if (readyState !== socket.OPEN) return;
+      if (['CONNECTION_CLOSED', 'PERMISSION_DENIED', 'UNAUTHORIZED', 'STALE_RUNTIME',
+        'RUNTIME_CLOSED', 'RUNTIME_REPLACED'].includes(error?.code)) fail(error);
+      else reportError(error);
+    });
+  };
+
+  function requestClose() {
+    call('network.websocket.close', { socketId, ...closeParams }).catch(fail);
+  }
+
+  socket.close = (code = 1000, reason = '') => {
+    if (readyState >= socket.CLOSING) return;
+    if (!Number.isInteger(code) || (code !== 1000 && (code < 3000 || code > 4999))) {
+      throw new DOMException('Invalid WebSocket close code', 'InvalidAccessError');
+    }
+    reason = String(reason);
+    if (new TextEncoder().encode(reason).byteLength > 123) {
+      throw new DOMException('WebSocket close reason exceeds 123 bytes', 'SyntaxError');
+    }
+    readyState = socket.CLOSING;
+    closeParams = { code, reason };
+    if (socketId) requestClose();
+  };
+  return socket;
 }
 
 function openAudioCapture(ticket, call, signal) {

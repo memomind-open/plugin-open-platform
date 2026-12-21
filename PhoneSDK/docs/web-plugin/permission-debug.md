@@ -51,12 +51,12 @@ Example source manifests have been migrated and standard dist packages for the c
 ## Capabilities and limitations
 
 - Supported declarations are storage, files.user-selected, display, device.info, device.events, device.messaging, audio.capture, audio.playback, network, and location.foreground.
-- The 32 methods use an exact allowlist; a matching prefix does not admit an unknown method. Events/channels are checked against scope, with additional display/device.events checks for system channels.
+- Bridge methods use an exact allowlist. A matching prefix does not admit an unknown method. Events/channels are checked against scope, with additional display/device.events checks for system channels.
 - The SDK removed audio.configure/startRecording/stopRecording/onFrames/onState. Use openCapture/stopCapture/onCaptureState. Legacy JSON Opus frames are not supported.
 - Both SDK transports discard responses from old generations. Restarting does not allow an old response to complete a new request.
 - Location is explicitly simulated and does not use computer geolocation. getCurrentPosition/watchPosition/clearWatch can be tested. Watches are canceled when the page is hidden; background location is not supported.
 - Desktop uses the computer microphone to simulate glasses Opus capture and sends recording data to H5 through a binary port. The plugin page performs playback; there is no native playback by recordingId.
-- network has no Bridge methods. The authorization panel records its declaration and selection, but this Browser/Desktop version **does not implement native network blocking or enforced audio muting**. Do not use it to accept network isolation or run untrusted plugins.
+- The App uses `network` for [controlled WebSockets](api-reference.md#controlled-websocket). Browser Studio omits those methods from its capabilities. The authorization panel records its declaration and selection, but this Browser/Desktop version **does not implement native network blocking or enforced audio muting**. Do not use it to accept network isolation or run untrusted plugins.
 - Storage/files support functional debugging, but Studio does not implement the App's account, installationId, and packageDigest isolation. Host native commands are not a production sandbox either. Validate package updates and persisted authorization identity in the App.
 - The App's Governed Runtime checks declarations and grants. The App container restricts ordinary HTTP requests for network isolation without upgrading or modifying the WebView library; this does not cover WebRTC.
 

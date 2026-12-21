@@ -15,9 +15,9 @@ export function mapBoundaries(text, boundaries) {
 }
 
 // Adapter only: reuse the narrator's ownership, pause, queue and follow logic.
-// Two bounded passages maximum; no persistent audio cache or native channel.
+// Two bounded passages maximum; no persistent audio cache.
 export function createEdgeSpeech(env = globalThis, synthesize = startSynthesis) {
-  let context, current, queue = [], timer, disposed = false, unlockError, unlocking;
+  let network, context, current, queue = [], timer, disposed = false, unlockError, unlocking;
   let paused = false, transition = 0, staleOutput = false;
   const voices = EDGE_VOICES.map(voice => ({ ...voice, voiceURI: `edge:${voice.name}`,
     localService: false }));
@@ -151,10 +151,14 @@ export function createEdgeSpeech(env = globalThis, synthesize = startSynthesis) 
       const entry = { item, cancelled: false, stage: 'Preparing speech…' };
       queue.push(entry);
       pump();
-      entry.job = synthesize({ text: item.text, voice: item.voice?.name ||
+      entry.job = synthesize({ network, text: item.text, voice: item.voice?.name ||
         (item.lang.startsWith('zh') ? VOICES[0] : VOICES[2]), rate: item.rate,
-        log(type) {
+        log(type, detail) {
           if (entry.cancelled || disposed) return;
+          if (type === 'WS_ERROR') {
+            env.console?.warn('Edge TTS WebSocket:', detail);
+            return;
+          }
           entry.stage = type === 'AUDIO' ? 'Loading speech audio…' : 'Synthesizing speech…';
           if (!current && queue[0] === entry) pump();
         } }, env);
@@ -174,6 +178,7 @@ export function createEdgeSpeech(env = globalThis, synthesize = startSynthesis) 
       setTimeout: env.setTimeout.bind(env), clearTimeout: env.clearTimeout.bind(env),
       performance: env.performance, speechStartTimeout: 75000, prefetchBeforeStart: true },
     unlock, invalidateOutput,
+    setNetwork(value) { network = value; },
     isUnlocked: () => !disposed && !staleOutput && context?.state === 'running',
     dispose() { disposed = true; cancel(); void context?.close().catch(() => {}); },
   };

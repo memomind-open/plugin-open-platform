@@ -31,6 +31,9 @@ export const METHOD_PERMISSIONS = Object.freeze({
   "plugin.sendMessage": "device.messaging",
   "audio.openCapture": "audio.capture",
   "audio.stopCapture": "audio.capture",
+  "network.websocket.connect": "network",
+  "network.websocket.send": "network",
+  "network.websocket.close": "network",
   "location.getCurrentPosition": "location.foreground",
   "location.watchPosition": "location.foreground",
   "location.clearWatch": "location.foreground"
