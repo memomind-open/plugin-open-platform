@@ -73,6 +73,7 @@ test('extracts real compressed multi-page PDF, persists page index and supports 
   try {
     const index=await indexPersistentPdf(f.storage,f.file,(n,total)=>progress.push([n,total]));
     assert.equal(index.indexVersion,PDF_INDEX_VERSION);assert.equal(index.pdfPageCount,3);assert.equal(index.pdfEmptyPages,1);
+    assert.equal(index.speechLanguage,'en');
     assert.deepEqual(index.chapters.map(p=>p.pdfPage),[1,3]);assert.equal(progress.length,3);
     let cursor=0,text='';
     while(cursor<index.textBytes) {

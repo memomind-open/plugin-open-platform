@@ -1,5 +1,6 @@
 import { availableVoices, chooseVoice, validVoicePreference } from './reader-voices.js';
 import { spokenSentenceBounds } from './reader-highlight.js';
+import { SPEECH_LOCALES } from './reader-language.js';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -263,8 +264,9 @@ export function createNarrator(env = globalThis, report = () => {}, beforeSpeak)
       // Charge its failure to that passage, not the one currently audible.
       if (prepared && env.prefetchBeforeStart && source.onSpeechFailure) item.deferErrorUntilPlayback = true;
       if (prepared) queued = { item, chunk: prepared }; else utterance = item;
-      item.lang = /[\u3400-\u9fff]/u.test(spokenChunk.text) ? 'zh-CN' : 'en-US';
-      item.voice = chooseVoice(availableVoices(synth), voicePreference, item.lang, env.navigator);
+      const language = source.speechLanguage;
+      item.lang = SPEECH_LOCALES[language] ?? (/[\u3400-\u9fff]/u.test(spokenChunk.text) ? 'zh-CN' : 'en-US');
+      item.voice = chooseVoice(availableVoices(synth, language), voicePreference, item.lang, env.navigator);
       if (item.voice?.lang) item.lang = item.voice.lang;
       item.rate = rate;
       let hasBoundaries = false, startedAt;
@@ -277,7 +279,7 @@ export function createNarrator(env = globalThis, report = () => {}, beforeSpeak)
         if (run !== generation || utterance !== item || state !== 'playing' || !source?.audioPriority) return;
         const seconds = (now() - startedAt) / 1000;
         if (!hasBoundaries && seconds >= 2) {
-          const charsPerSecond = /[\u3400-\u9fff]/u.test(item.text) ? 5 : 14;
+          const charsPerSecond = /^(zh|ja|ko|yue|cmn)\b/i.test(item.lang) ? 5 : 14;
           let index = Math.min(spokenChunk.text.length - 1, resumeIndex + Math.floor(seconds * charsPerSecond * item.rate));
           if (index > 0 && /[\uDC00-\uDFFF]/u.test(spokenChunk.text[index])) index--;
           if (synth.retainOnPause !== true) item.estimatedIndex = index;

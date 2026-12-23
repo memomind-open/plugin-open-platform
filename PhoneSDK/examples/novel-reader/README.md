@@ -2,7 +2,7 @@
 
 # Smart Reader Web plugin
 
-## Reading controls (0.4.71 / glasses v34)
+## Reading controls (0.4.73 / glasses v34)
 
 Opening a book and returning to its shelf slot use a cover transition unless
 reduced motion is enabled. Returning to the library keeps narration active.
@@ -304,12 +304,11 @@ Select **System TTS** (the default) or **Edge TTS (online)** under Read Aloud.
 Both use the existing audio-first follow-along and automatic page-turn path.
 Changing engines stops current/queued speech; press Read from Current Position
 to restart. The engine and each engine's voice choice are saved independently.
-System voices still come from the phone. Version 0.4.13 includes a checked snapshot
-of 44 Edge roles: 14 Chinese (mainland Mandarin, Cantonese, Taiwan and regional
-variants) and 30 English (US, UK, Australia, Canada, Ireland, India, New Zealand).
+System voices still come from the phone. Version 0.4.73 includes 158 Edge roles:
+the original 14 Chinese and 30 English voices plus 114 across 13 more languages.
 The list shows locale and gender. Original role identities and automatic defaults
 (Xiaoxiao/Aria) are unchanged. Automatic language matching and 0.5–2x speed remain.
-`edge-voices.js` records the service catalog snapshot checked on 2026-12-16;
+`edge-voices.js` records the service catalog snapshot checked on 2026-12-23;
 listing is not a guarantee of permanent service availability or a playback test
 of every voice. No catalog request is required at plugin startup.
 
@@ -340,7 +339,21 @@ copies are included in this package. `edge-direct.js` extends the previously
 tested direct-lab transport with long passages, rate and word metadata.
 No changes to the glasses protocol or companion v16 are required.
 
-### Narration voices (0.4.8)
+### Narration voices (0.4.73)
+
+System and Edge TTS filter voices by the main language of the book: Chinese,
+English, Japanese, Korean, Russian, Arabic, Thai, Hindi, French, German,
+Spanish, Italian, Portuguese, Vietnamese or Indonesian. Each engine remembers
+the voice for each language independently. Unrecognized books show all voices.
+Automatic remains available even before the system loads its voices.
+
+The reader samples decoded TXT, EPUB or PDF text during indexing. Older indexes
+use the first reading window loaded after upgrading. Detection runs locally
+using the bundled franc-min 6.2.0 model and script/word cues. It does not
+send samples to a server. Online playback still sends text for synthesis.
+The result is independent of the interface language and stays fixed across
+chapters. Short, mixed or closely related languages can be misidentified.
+See [third-party notices](vendor/franc-min-notice.txt) for model attribution.
 
 The voice selector lists actual system/browser voices with their language and
 local/online indicator. Automatic matches the text language. An explicit choice
@@ -518,5 +531,5 @@ controls, and privacy cleanup.
 Build the Web plugin package from `PhoneSDK`:
 
 ```sh
-node tools/build-mmpkg.mjs examples/novel-reader dist/novel-reader-0.4.71.mmpkg
+node tools/build-mmpkg.mjs examples/novel-reader dist/novel-reader-0.4.73.mmpkg
 ```

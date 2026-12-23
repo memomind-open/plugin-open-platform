@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { GUIDES, guideForLanguage } from '../../examples/novel-reader/reader-guides.js';
 import { ReaderStorage } from '../../examples/novel-reader/reader-storage.js';
 import { shouldAutoNarrate } from '../../examples/novel-reader/reader-narration-controls.js';
-import { validVoicePreference } from '../../examples/novel-reader/reader-voices.js';
+import { restoreVoiceChoices } from '../../examples/novel-reader/reader-voices.js';
 import { indexPersistentNovel, readNovelWindow } from '../../examples/novel-reader/reader-file.js';
 
 test('empty library includes both readable guides; existing novels replace fallback without deletion',async()=>{
@@ -21,6 +21,7 @@ test('empty library includes both readable guides; existing novels replace fallb
   for(const guide of GUIDES) {
     const {file}=await storage.getBook(guide.fileId);
     const indexed=await indexPersistentNovel(storage,file);
+    assert.equal(indexed.speechLanguage, guide.language);
     assert.equal(indexed.encoding,'utf-8');assert.ok(indexed.chapters.length>=4);
     const window=await readNovelWindow(storage,file,indexed.encoding,0,4096);
     assert.match(window.text,/TXT/);
@@ -53,7 +54,7 @@ test('startup stays on the shelf and preserves narration preferences for a later
   assert.match(html, /<button id="back-to-reader"[^>]* hidden>/);
   assert.match(html, /<button id="open-library"[^>]*aria-controls="library"/);
   const js = await readFile(new URL('../../examples/novel-reader/plugin.js', import.meta.url), 'utf8');
-  const startup = ['restoreVoice', 'changeEngine', 'initialize', 'tryAutoNarration']
+  const startup = ['restoreVoice', 'changeEngine', 'applyBookVoice', 'initialize', 'tryAutoNarration']
     .map(name => js.match(new RegExp(`(?:async )?function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`))[0]).join('\n');
   const voices = { edge: '["edge:en-US-GuyNeural","en-US-GuyNeural","en-US",false]',
     system: '["local","Local Voice","zh-CN",true]' };
@@ -71,8 +72,8 @@ test('startup stays on the shelf and preserves narration preferences for a later
       ReaderStorage, guideForLanguage, language: () => lang, importButton: {}, initializeBridge: async () => true,
       async reloadBooks() { context.books = await context.database.listBooks(); },
       async openBook(id) { opened = id; context.current = await context.database.getMetadata(id); },
-      VOICE_STORAGE_KEY: 'legacy', ENGINE_STORAGE_KEY: 'engine', engineVoices: { system: '', edge: '' },
-      waitWithTimeout: promise => promise, validVoicePreference, voiceDisposed: false, renderVoices() {},
+      VOICE_STORAGE_KEY: 'legacy', ENGINE_STORAGE_KEY: 'engine', engineVoices: { system: restoreVoiceChoices(), edge: restoreVoiceChoices() },
+      waitWithTimeout: promise => promise, restoreVoiceChoices, voiceDisposed: false, renderVoices() {},
       saveEngine() { storage.set('engine', { autoNarration: context.autoNarration, glassesDisplay: context.glassesDisplay }); },
       systemSynth: {}, edgeSpeech: { env: {} }, speechRate: { value: '1' }, reportNarration() {}, narrator: { dispose() {} },
       createNarrator: () => ({ state: 'idle', setVoice(value) { selected = value; }, setRate() {} }),

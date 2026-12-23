@@ -4,6 +4,7 @@ import {
   normalizeNovelSegment,
   trimWindowEnd,
 } from './reader-core.js';
+import { createBookLanguageDetector } from './reader-language.js';
 
 export const NOVEL_INDEX_VERSION = 2;
 const ENCODING_SAMPLE_BYTES = 64 * 1024;
@@ -124,6 +125,7 @@ async function scanNovel(storage, file, encoding, onProgress) {
   let sawText = false;
   let continuingLine = false;
   const chapters = [];
+  const language = createBookLanguageDetector();
 
   const consume = (bytes, final) => {
     const completeLength = final ? bytes.length : lastCompleteLineEnd(bytes, encoding);
@@ -132,6 +134,7 @@ async function scanNovel(storage, file, encoding, onProgress) {
     const decoded = new TextDecoder(encoding, { fatal: true }).decode(complete);
     const lines = splitSourceLines(complete, encoding);
     const normalized = normalizeNovelSegment(decoded, pendingOffset === 0);
+    language.add(normalized);
     const decodedLines = normalized.split('\n');
     if (decodedLines.length < lines.length) {
       throw new Error('TXT line decoding did not preserve source boundaries');
@@ -160,6 +163,7 @@ async function scanNovel(storage, file, encoding, onProgress) {
     const decoded = decodeValidPrefix(pending, MAX_PENDING_SOURCE_BYTES, encoding, pendingOffset === 0);
     if (!decoded) throw new Error('Could not decode the TXT stream');
     const text = normalizeNovelSegment(decoded.text, pendingOffset === 0);
+    language.add(text);
     if (text.length > 0) sawText = true;
     logicalOffset += encoder.encode(text).length;
     pendingOffset += decoded.sourceLength;
@@ -191,6 +195,7 @@ async function scanNovel(storage, file, encoding, onProgress) {
   }
   return {
     indexVersion: NOVEL_INDEX_VERSION,
+    speechLanguage: language.result(),
     encoding,
     textBytes: logicalOffset,
     chapters,
