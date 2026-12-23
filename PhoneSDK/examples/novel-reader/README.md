@@ -2,9 +2,46 @@
 
 # Smart Reader Web plugin
 
+## Reading controls (0.4.71 / glasses v34)
+
+Opening a book and returning to its shelf slot use a cover transition unless
+reduced motion is enabled. Returning to the library keeps narration active.
+Phone and glasses pause controls cancel the system speech queue and retain
+the text position. Continue repeats the last reported word. If the system
+voice supplies no positions, it restarts the sentence selected by the
+follow-along estimate, which can differ from the audio. Edge TTS suspends
+its own audio output and preserves its buffers.
+
+Use the three controls below the text to move by page or by line in Scroll
+mode. The center button controls narration while it is active, otherwise it
+controls automatic page turns or scrolling. During narration, a manual phone
+page turn waits for the actual glasses layout and keeps the prior playing or
+paused state. Stop Speech remains in the speech panel. Remove books from the
+library only. Keep the original files for reimport after clearing app data or
+uninstalling MemoMind.
+
+## Phone bookshelf (0.4.59)
+
+Smart Reader starts on the bookshelf. Tap a cover to open a book or guide.
+Importing validates and indexes the file without opening it, starting narration,
+or interrupting the current book. Duplicate imports also leave the shelf open.
+Nearby cards load local EPUB cover
+images or PDF first-page thumbnails. PDF cover detection is approximate: blank
+pages and plain small text use the generated cover, as do TXT files and missing
+or unreadable images. Thumbnails are cached in memory for this session only.
+Cached covers follow their file IDs across imports and deletions without waiting
+for new thumbnails. Tap the trash icon below a book and confirm its title to
+remove it without opening it. Built-in guides cannot be removed.
+The check mark identifies the current book. Tap **Library** on the reading page to
+browse the shelf. Tap the checked cover or the back button beside **My Library**
+to return without reloading the book or changing playback, position, or the
+glasses session. Tap the book count for import limits and storage usage.
+New TXT imports detect encoding automatically; existing indexes retain their
+saved encoding.
+
 ## Browse chapters on glasses (0.4.54 / glasses v32)
 
-Pair with Smart Reader v32 (gm.novel-reader 1.13). Triple-click on compatible
+Pair with Smart Reader v34 (gm.novel-reader 1.15). Triple-click on compatible
 firmware to browse the current book without moving the saved reading position.
 The initial selection follows the spoken text during narration or the visible
 chapter otherwise. Bookmarks are grouped by chapter. The phone sends a sliding
@@ -19,15 +56,19 @@ chapter; a stopped voice stays stopped. The phone expires abandoned menus after
 
 ## Manual guide playback and speech fallback (0.4.52 / glasses v31)
 
-Opening either built-in guide starts at the first line in Page Turn mode.
-Tapping User Guide or its library card requests narration for that session
+The User Guide button always starts at the first line in Page Turn mode.
+Tapping the current guide's cover returns to it without restarting. Opening a
+different guide or tapping User Guide requests narration for that session
 only, subject to the audio prompt. It does not change the saved auto-read
 preference. Opening an imported book still restores its own position.
 
-If system or Edge speech fails or times out during playback, the phone stops
-the speech queue and hands the current page back to the glasses timer. The
-timer uses the selected page interval. Pausing, stopping, losing the connection
-or receiving a call does not trigger this fallback.
+As of 0.4.55, if system or Edge speech fails or times out during playback,
+the phone retries after 1, 2 and 4 seconds, keeping the glasses timer paused.
+Retries resume at the last reported word or the start of the passage if the
+voice reports no boundaries. Completing a passage resets the retry count.
+Only if all three retries fail does the phone hand the current page back to
+the glasses timer at the selected interval. Pausing, stopping, losing the
+connection or receiving a call cancels pending retries without forcing a turn.
 
 ## Exit from the glasses (0.4.50 / glasses v30)
 
@@ -37,10 +78,11 @@ acknowledges with CLOSE, saves progress, and shows a localized end screen.
 The Web Bridge cannot dismiss the native App page; use the App's close
 button. A disconnected phone cannot receive the exit notification.
 
-## Chapter headers and scrolling (0.4.48 / glasses v28)
+## Chapter headers and scrolling (0.4.56)
 
-The phone and glasses show the chapter reached on the visible page, using
-the exclusive end offset from extended progress or a confirmed narration page.
+The phone and glasses show the first chapter with text on the visible page.
+A heading further down the page does not change the header. Leading blank
+separators can be skipped when the visible range and cached text are available.
 Bookmarks and saved progress still use the first visible line. Older glasses
 can continue reporting only the first line outside narration. Switching to
 Scroll shows the text and starts scrolling from the current position.
@@ -55,12 +97,20 @@ tap Continue Narration. On older firmware or if sound is still missing, tap
 Read from Current Position to reopen the output. Ordinary backgrounding is not
 a phone call. The phone still accepts protocol 1.8 without these notifications.
 
-## Text-only narration (0.4.41 / glasses v23)
+## Narrated EPUB illustrations (0.4.61 / glasses v33)
 
-While narration is preparing, playing or paused, the phone skips EPUB image
-pages during follow-along and stops sending image frames, including remaining
-tiles of an in-flight transfer. Stop narration to read with illustrations again.
-The EPUB index and original text offsets are unchanged. PDF remains text-only.
+**Show illustrations during narration** is on by default and saved on the phone.
+With the glasses display enabled, the phone stages supported EPUB illustrations
+while speaking the preceding text. Both speech engines stop at the image marker.
+The glasses show a one-second text notice in the glasses language, then the
+illustration for five seconds. The phone resumes on the next text after the
+glasses dismiss the image. From 0.4.63, Edge TTS synthesizes and decodes a
+short passage during the slide, without starting playback or highlighting.
+System TTS prepares the text and waits for dismissal before calling speak.
+No spoken prompt is inserted. Unavailable images
+and timed-out transfers are skipped. Disabling the switch keeps narration
+text-only and does not change ordinary full-screen illustration pages.
+TXT and PDF narration remain text-only.
 
 Phone 0.4.40 and glasses v22 use the name Smart Reader for TXT, EPUB and
 text-based PDF reading. The plugin ID, storage keys and `gm.novel-reader`
@@ -68,7 +118,7 @@ protocol remain unchanged.
 
 ## Voice and speed changes (0.4.39)
 
-During playback, selecting a voice or releasing the speed slider restarts
+During playback, choosing a different voice or narration speed (0.5× to 2× in 0.1× steps) restarts
 narration at the latest spoken position. Otherwise, changing either setting
 does not start playback or send text to Edge TTS. This includes choosing
 **Not now**, stopping, pausing and reaching the end of a book. Continue keeps
@@ -189,8 +239,8 @@ Version 0.4.18 restyles native selects with a muted dark-green palette, compact
 44px touch targets. Native popup styling remains partly controlled by the phone
 OS/WebView. Speech, saved preferences and glasses v17 compatibility are unchanged.
 
-Version 0.4.17 defaults new books to Page Turn, new preferences to automatic
-narration enabled and Edge online TTS. Saved engine, switch and book-mode choices
+As of 0.4.56, new books default to Page Turn and new users start with
+automatic narration enabled and System TTS. Saved engine, switch and book-mode choices
 are respected. Previously saved Scroll books must be switched to Page Turn for
 narration, or enable the automatic narration switch explicitly to change mode.
 
@@ -208,8 +258,8 @@ toggle. A suspended/hidden phone page or disconnected glasses cannot resume
 speech. Browser autoplay restrictions may still require tapping Continue on the
 phone. Ordinary glasses auto-scroll/turn controls are unchanged outside narration.
 
-**Automatic narration** defaults on for new users. At startup the built-in guides
-respect the saved setting and voice selection, just like imported books. Choosing
+**Automatic narration** defaults on for new users. Startup restores the saved
+setting and voice selection but waits for a book selection before reading. Choosing
 **Not now** disables automatic narration across restarts. Enabling it switches the
 current book to Page Turn mode and starts when glasses report progress; later
 book opens start automatically. Pause remains paused, Stop cancels the pending
@@ -263,7 +313,7 @@ The list shows locale and gender. Original role identities and automatic default
 listing is not a guarantee of permanent service availability or a playback test
 of every voice. No catalog request is required at plugin startup.
 
-Since 0.4.55, online narration checks for `network.websocket.connect` before
+Online narration checks for `network.websocket.connect` before
 each connection. Supported Apps connect to Microsoft's read-aloud service
 through the Bridge with a User-Agent scoped to that handshake. Browser Studio
 and older Apps use the browser's native WebSocket with its default headers.
@@ -323,8 +373,8 @@ Real boundary events take precedence. Audio continuity takes priority over exact
 page synchronization; the prior guarantee of reading a whole page before turning
 does not apply to estimated tracking.
 
-Pausing cancels current and queued speech; resume uses the last reported word,
-or replays the current passage if the engine provides no positions. Automatic
+Pausing cancels current and queued system speech; resume uses the last reported
+word or the estimated current sentence start when no positions are available. Automatic
 timed page turns remain paused. Changing mode stops narration. Use glasses v16;
 no new native protocol/firmware is required by this update. The previous page
 preview command is no longer used by phone 0.4.11. Segment transitions can still
@@ -441,7 +491,7 @@ continuous scroll mode.
 Reading mode is saved separately for each book. `Scroll` is the default and
 moves a fixed five-line page continuously. `Page Turn` fills the available
 glasses display and replaces the complete page without a transition. Its
-separate interval slider supports 4 through 20 seconds and defaults to 10.
+separate interval picker supports 4 through 20 seconds and defaults to 10.
 
 The three automatic scrolling presets are 8, 16, and 24 pixels per second.
 Saved settings from the earlier 4/8/12 profile are migrated once on open.
@@ -468,5 +518,5 @@ controls, and privacy cleanup.
 Build the Web plugin package from `PhoneSDK`:
 
 ```sh
-node tools/build-mmpkg.mjs examples/novel-reader dist/novel-reader-0.4.55.mmpkg
+node tools/build-mmpkg.mjs examples/novel-reader dist/novel-reader-0.4.71.mmpkg
 ```

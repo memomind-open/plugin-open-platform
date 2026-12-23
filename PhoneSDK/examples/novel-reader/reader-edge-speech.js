@@ -73,12 +73,17 @@ export function createEdgeSpeech(env = globalThis, synthesize = startSynthesis) 
   }
   function fail(entry, error) {
     if (entry.cancelled || disposed) return;
+    if (entry.held || (entry !== queue[0] && entry.item.deferErrorUntilPlayback)) {
+      entry.failure = error || new Error('Synthesis failed');
+      return;
+    }
     const callback = entry.item.onerror;
     cancel();
     callback?.({ error: `Edge TTS: ${error.message || error}` });
   }
   function pump() {
-    if (disposed || paused || current || !queue.length) return;
+    if (disposed || paused || current || !queue.length || queue[0].held) return;
+    if (queue[0].failure) return fail(queue[0], queue[0].failure);
     if (!queue[0].buffer) {
       queue[0].item.onwaiting?.({ message: queue[0].stage || 'Buffering speech…' });
       return;
@@ -125,6 +130,7 @@ export function createEdgeSpeech(env = globalThis, synthesize = startSynthesis) 
     } catch (error) { fail(entry, error); }
   }
   const speechSynthesis = {
+    retainOnPause: true,
     getVoices: () => voices,
     cancel,
     pause() {
@@ -150,6 +156,16 @@ export function createEdgeSpeech(env = globalThis, synthesize = startSynthesis) 
       if (queue.length >= 2) throw new Error('Speech queue is full');
       const entry = { item, cancelled: false, stage: 'Preparing speech…' };
       queue.push(entry);
+      if (item.playAfter) {
+        // Synthesize and decode now, but create no audio node or word events
+        // until this exact slide closes. A stopped session cannot release a new one.
+        entry.held = true;
+        item.playAfter.then(() => {
+          if (entry.cancelled || disposed) return;
+          entry.held = false;
+          pump();
+        });
+      }
       pump();
       entry.job = synthesize({ network, text: item.text, voice: item.voice?.name ||
         (item.lang.startsWith('zh') ? VOICES[0] : VOICES[2]), rate: item.rate,
@@ -176,7 +192,8 @@ export function createEdgeSpeech(env = globalThis, synthesize = startSynthesis) 
   return {
     env: { speechSynthesis, SpeechSynthesisUtterance: class { constructor(text) { this.text = text; } },
       setTimeout: env.setTimeout.bind(env), clearTimeout: env.clearTimeout.bind(env),
-      performance: env.performance, speechStartTimeout: 75000, prefetchBeforeStart: true },
+      performance: env.performance, speechStartTimeout: 75000, prefetchBeforeStart: true,
+      bufferDuringSlide: true },
     unlock, invalidateOutput,
     setNetwork(value) { network = value; },
     isUnlocked: () => !disposed && !staleOutput && context?.state === 'running',

@@ -5,6 +5,8 @@ import { runInNewContext } from 'node:vm';
 import { createEdgeSpeech, mapBoundaries } from '../../examples/novel-reader/reader-edge-speech.js';
 import { requestMessages, startSynthesis } from '../../examples/novel-reader/edge-direct.js';
 import { createNarrator } from '../../examples/novel-reader/reader-narration.js';
+import { createContinuousNarrationSource } from '../../examples/novel-reader/reader-continuous.js';
+import { imageMarker } from '../../examples/novel-reader/reader-epub.js';
 import { createCallRecovery } from '../../examples/novel-reader/reader-narration-controls.js';
 import { validVoicePreference, voiceKey } from '../../examples/novel-reader/reader-voices.js';
 import { webcrypto } from 'node:crypto';
@@ -60,6 +62,65 @@ function fixture({ delayedResume = false } = {}) {
   const item=text=>({text,lang:'en-US',rate:1});
   return {adapter,jobs,nodes,timers,item,finishResume:()=>finishResume?.(),get context(){return context;}};
 }
+function illustratedReading(f) {
+  const narrator = createNarrator(f.adapter.env);
+  const positions = [];
+  let dismiss;
+  const slides = {
+    enabled: () => true, preload() {}, cancel() {},
+    present: () => new Promise(resolve => { dismiss = resolve; }),
+  };
+  const before = 'Before.' + imageMarker(1);
+  const bytes = new TextEncoder().encode(before + 'After.');
+  const source = createContinuousNarrationSource({ bytes, byteOffset: 0, final: true },
+    0, bytes.length, null, offset => positions.push(offset), undefined, { slides, fastStart: true });
+  narrator.start(source);
+  return { narrator, positions, dismiss: () => dismiss(), afterOffset: before.length };
+}
+
+test('Edge synthesizes and decodes during the slide, but starts audio and follow only on dismissal', async () => {
+  const f = fixture(), read = illustratedReading(f);
+  let decoded = 0;
+  f.context.decodeAudioData = async () => { ++decoded; return { duration: 10 }; };
+  await settle();
+  f.jobs[0].resolve(); await settle();
+  assert.equal(f.jobs.length, 1);
+  f.nodes[0].onended(); await settle();
+  assert.equal(f.jobs[1].options.text, 'After.');
+  f.jobs[1].resolve([{ time: 0, text: 'After' }]); await settle();
+  assert.equal(decoded, 2);
+  assert.equal(f.nodes.length, 1);
+  assert.ok(read.positions.every(n => n < read.afterOffset));
+  read.dismiss(); await settle();
+  assert.equal(f.nodes.length, 2);
+  assert.equal(read.positions.at(-1), read.afterOffset);
+  assert.equal(f.jobs.length, 2);
+  f.nodes[1].onended(); await settle();
+  assert.equal(read.narrator.state, 'ended');
+  read.narrator.dispose(); f.adapter.dispose();
+});
+
+test('dismissing a slide cannot override pause, stop or a pending Edge decode', async () => {
+  for (const action of ['pause', 'stop', 'late']) {
+    const f = fixture(), read = illustratedReading(f);
+    await settle();
+    f.jobs[0].resolve(); await settle();
+    f.nodes[0].onended(); await settle();
+    if (action === 'pause') read.narrator.pause();
+    if (action === 'stop') read.narrator.stop();
+    read.dismiss(); await settle();
+    assert.equal(f.nodes.length, 1);
+    f.jobs[1].resolve(); await settle();
+    if (action === 'pause') {
+      assert.equal(f.nodes.length, 1);
+      read.narrator.resume(); await settle();
+    }
+    assert.equal(f.nodes.length, action === 'stop' ? 1 : 2);
+    assert.equal(f.jobs.length, 2);
+    read.narrator.dispose(); f.adapter.dispose();
+  }
+});
+
 function callTimers() {
   const timers=new Map();
   return {timers, env:{
@@ -128,13 +189,14 @@ test('voice and rate changes only submit book text to Edge during active playbac
       narrator.start({ next: () => ({ text: 'private passage', offset, endOffset: offset + 15 }) }, offset);
     },
   };
+  context.speechRate = context.element('#speech-rate');
   runInNewContext([
     js.slice(js.indexOf("element('#speech-stop').addEventListener"), js.indexOf('const syncNarrationState =')),
     js.slice(js.indexOf("element('#speech-voice').addEventListener('change'"), js.indexOf('async function restoreVoice')),
-    js.slice(js.indexOf("element('#speech-rate').addEventListener('input'"), js.indexOf('function startNarration(')),
+    js.slice(js.indexOf("speechRate.addEventListener('change'"), js.indexOf('function startNarration(')),
   ].join('\n'), context);
   const changeRate = value => {
-    listeners.get('#speech-rate:input')({ target: { value } });
+    context.speechRate.value = value;
     listeners.get('#speech-rate:change')();
   };
   const changeVoice = name => listeners.get('#speech-voice:change')({
@@ -221,6 +283,33 @@ test('network/permission failures surface and cancel both current and prefetched
   await settle();assert.match(error,/network denied/);assert.ok(f.nodes[0].stopped);
   assert.equal(f.timers.size,0);f.adapter.dispose();
 });
+test('Edge prefetch failure waits for the current passage and retries only the next passage',async()=>{
+  const f=fixture(), {timers,env}=callTimers();
+  let commits=0, reads=0;
+  const narrator=createNarrator({...f.adapter.env,...env});
+  narrator.start({
+    next:()=>reads++?null:{text:'one',offset:0,endOffset:3},
+    prepareNext:async()=>commits?null:{text:'two',offset:3,endOffset:6},
+    commitPrepared:async()=>{commits++;},
+    onSpeechFailure(){assert.fail('unexpected page timer');},
+  });
+  await settle();
+  f.jobs[0].resolve();await settle();
+  f.jobs[1].reject(new Error('network'));await settle();
+  assert.ok(!f.nodes[0].stopped);
+  assert.equal(timers.has(1000),false);
+  assert.equal(commits,0);
+  f.nodes[0].onended();await settle();
+  assert.equal(commits,1);
+  timers.get(1000)();await settle();
+  assert.deepEqual(f.jobs.map(job=>job.options.text),['one','two','two']);
+  f.jobs[2].resolve();await settle();
+  assert.ok(f.nodes[1].started);
+  f.nodes[1].onended();await settle();
+  assert.equal(commits,1);
+  assert.equal(narrator.state,'ended');
+  narrator.dispose();f.adapter.dispose();
+});
 test('narrator uses Edge roles/rate, word tracking, prefetch and pause/resume',async()=>{
   const f=fixture(),positions=[];
   const narrator=createNarrator(f.adapter.env);
@@ -247,6 +336,23 @@ test('novel synthesis accepts long bounded passages, roles, rate and word timing
   assert.match(config,/wordBoundaryEnabled.*true/);assert.match(ssml,/rate='\+50%'/);
   assert.throws(()=>requestMessages('文'.repeat(1201),'zh-CN-YunxiNeural','id'),/1200/);
   assert.throws(()=>requestMessages('text','bad','id'),/voice/);
+});
+
+test('manual page turn drops Edge prefetch without suspending output and plays the new page',async()=>{
+  const f=fixture(), narrator=createNarrator(f.adapter.env);
+  narrator.start({next:()=>({text:'first',offset:0,endOffset:5}),
+    prepareNext:async()=>({text:'cached',offset:5,endOffset:11}),commitPrepared:async()=>{}});
+  f.jobs[0].resolve();await settle();
+  narrator.pauseForTurn();
+  assert.ok(f.nodes[0].stopped);
+  assert.ok(f.jobs[1].cancelled);
+  assert.equal(f.context.state,'running');
+  narrator.start({next:()=>({text:'new page',offset:20,endOffset:28})},20);
+  assert.equal(f.jobs[2].options.text,'new page');
+  f.jobs[1].resolve();f.jobs[2].resolve();await settle();
+  assert.equal(f.nodes.length,2);
+  assert.equal(narrator.state,'playing');
+  narrator.dispose();f.adapter.dispose();
 });
 
 test('restarting with new voice/rate cancels old audio and prefetch before replacement',async()=>{

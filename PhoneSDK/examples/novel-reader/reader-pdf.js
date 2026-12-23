@@ -17,25 +17,76 @@ async function engine() {
   return pdfModule;
 }
 
+const pdfOptions = {
+  isEvalSupported: false, useWasm: false, disableFontFace: true, useSystemFonts: true,
+  cMapUrl: new URL('./vendor/pdfjs/cmaps/', import.meta.url).href,
+  cMapPacked: true, stopAtErrors: true,
+};
+
+// Shelf rendering must never replace the active document used for narration.
+// Ask the host for the ranges needed by page one, not the entire PDF.
+export async function renderPdfCover(storage, file, canvas, signal) {
+  if (!Number.isSafeInteger(file.size) || file.size < 5 || file.size > MAX_FILE_BYTES) return false;
+  const pdf = await engine();
+  const chunkSize = 256 * 1024;
+  const first = await readPdfRange(storage, file, 0, Math.min(file.size, chunkSize));
+  if (signal.aborted || decoder.decode(first.subarray(0, 5)) !== '%PDF-') return false;
+  const range = new pdf.PDFDataRangeTransport(file.size, first, true);
+  let fail;
+  const failed = new Promise((_, reject) => { fail = reject; });
+  const cancel = () => fail(new Error('Cover cancelled'));
+  signal.addEventListener('abort', cancel, { once: true });
+  range.requestDataRange = (begin, end) => {
+    readPdfRange(storage, file, begin, end - begin)
+      .then(bytes => { if (!signal.aborted) range.onDataRange(begin, bytes); }).catch(fail);
+  };
+  const task = pdf.getDocument({ ...pdfOptions, range, rangeChunkSize: chunkSize,
+    disableAutoFetch: true, disableStream: true, maxImageSize: 24 * 1024 * 1024 });
+  try {
+    const doc = await Promise.race([task.promise, failed]);
+    const page = await Promise.race([doc.getPage(1), failed]);
+    const { width, height } = page.getViewport({ scale: 1 });
+    // PDF has no universal cover flag. Ignore a plain body-text page unless
+    // it contains a title-sized line, a drawing, or an embedded image.
+    const { fnArray } = await Promise.race([page.getOperatorList(), failed]);
+    const graphics = new Set([pdf.OPS.constructPath, pdf.OPS.shadingFill, pdf.OPS.paintImageXObject,
+      pdf.OPS.paintInlineImageXObject, pdf.OPS.paintImageMaskXObject]);
+    if (!fnArray.some(op => graphics.has(op))) {
+      const { items } = await Promise.race([page.getTextContent(), failed]);
+      if (!items.some(item => item.str?.trim() && item.height >= Math.min(width, height) * 0.035)) return false;
+    }
+    const viewport = page.getViewport({ scale: Math.min(canvas.width / width, canvas.height / height) });
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    const render = page.render({ canvas, viewport, canvasContext: canvas.getContext('2d') });
+    await Promise.race([render.promise, failed]);
+    return true;
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    await task.destroy().catch(() => {});
+  }
+}
+
 // Retain one parsed document and four extracted pages, not a book-sized text copy.
 async function documentFor(storage, file) {
   if (active?.storage === storage && active.fileId === file.fileId && active.size === file.size) {
     return active.promise;
   }
   await closePdfReader();
+  active = createDocumentEntry(storage, file);
+  return active.promise;
+}
+
+function createDocumentEntry(storage, file) {
   const entry = { storage, fileId: file.fileId, size: file.size, pages: new Map() };
-  active = entry;
   entry.promise = (async () => {
     if (!Number.isSafeInteger(file.size) || file.size < 5 || file.size > MAX_FILE_BYTES) {
       throw new Error('PDF must be no larger than 128 MiB');
     }
-    const data = await readFile(storage, file);
+    const data = await readPdfRange(storage, file, 0, file.size);
     if (decoder.decode(data.subarray(0, 5)) !== '%PDF-') throw new Error('The selected file is not a valid PDF');
     const pdf = await engine();
-    entry.task = pdf.getDocument({ data, isEvalSupported: false, useWasm: false,
-      disableFontFace: true, useSystemFonts: true,
-      cMapUrl: new URL('./vendor/pdfjs/cmaps/', import.meta.url).href,
-      cMapPacked: true, stopAtErrors: true });
+    entry.task = pdf.getDocument({ ...pdfOptions, data });
     entry.doc = await entry.task.promise;
     if (entry.doc.numPages > 10000) throw new Error('PDF exceeds the 10000-page limit');
     return entry;
@@ -45,7 +96,7 @@ async function documentFor(storage, file) {
     if (error.name === 'PasswordException') throw new Error('Password-protected PDF files are not supported');
     throw error;
   });
-  return entry.promise;
+  return entry;
 }
 
 export async function closePdfReader(fileId) {
@@ -96,8 +147,9 @@ async function pageBytes(entry, pageNumber) {
   } finally { page.cleanup(); }
 }
 
-export async function indexPersistentPdf(storage, file, onProgress = () => {}) {
-  const entry = await documentFor(storage, file);
+export async function indexPersistentPdf(storage, file, onProgress = () => {}, { isolated = false } = {}) {
+  // Shelf imports may run alongside narration of a different PDF.
+  const entry = isolated ? await createDocumentEntry(storage, file).promise : await documentFor(storage, file);
   try {
     const chapters = [];
     let textBytes = 0, emptyPages = 0;
@@ -114,7 +166,12 @@ export async function indexPersistentPdf(storage, file, onProgress = () => {}) {
     if (!textBytes) throw new Error('PDF has no extractable text. Scanned PDFs require OCR and are not supported');
     return { format: 'pdf', encoding: 'utf-8', indexVersion: PDF_INDEX_VERSION, textBytes,
       chapters, pdfPageCount: entry.doc.numPages, pdfEmptyPages: emptyPages };
-  } catch (error) { await closePdfReader(file.fileId); throw error; }
+  } catch (error) {
+    if (active === entry) await closePdfReader(file.fileId);
+    throw error;
+  } finally {
+    if (isolated) await entry.task.destroy().catch(() => {});
+  }
 }
 
 export async function readPdfWindow(storage, file, index, byteOffset, maxUtf8Bytes) {
@@ -146,24 +203,24 @@ export async function readPdfWindow(storage, file, index, byteOffset, maxUtf8Byt
     final: cursor === index.textBytes };
 }
 
-async function readFile(storage, file) {
-  const opened = await storage.openRead(file.fileId, { offset: 0, length: file.size });
-  if (opened?.fileId !== file.fileId || opened.size !== file.size || opened.offset !== 0 ||
-      opened.length !== file.size || !opened.stream?.getReader) throw new Error('Invalid PDF file stream');
-  const data = new Uint8Array(file.size);
+async function readPdfRange(storage, file, offset, length) {
+  const opened = await storage.openRead(file.fileId, { offset, length });
+  if (opened?.fileId !== file.fileId || opened.size !== file.size || opened.offset !== offset ||
+      opened.length !== length || !opened.stream?.getReader) throw new Error('Invalid PDF file stream');
+  const data = new Uint8Array(length);
   const reader = opened.stream.getReader();
   let count = 0, completed = false;
   try {
     while (true) {
       const { value, done } = await reader.read();
       if (done) { completed = true; break; }
-      if (!(value instanceof Uint8Array) || count + value.length > file.size) throw new Error('Invalid PDF binary stream');
+      if (!(value instanceof Uint8Array) || count + value.length > length) throw new Error('Invalid PDF binary stream');
       data.set(value, count); count += value.length;
     }
   } finally {
     if (!completed) await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
-  if (count !== file.size) throw new Error('PDF download is incomplete');
+  if (count !== length) throw new Error('PDF download is incomplete');
   return data;
 }

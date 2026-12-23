@@ -19,6 +19,44 @@ function source(texts) {
   return {next:()=> i<texts.length ? {text:texts[i],offset:i,endOffset:++i} : null};
 }
 
+test('page turns replace speech without suspending the engine; a paused turn waits for Continue', () => {
+  const f = fixture(), engine = f.env.speechSynthesis;
+  Object.assign(engine, {
+    paused: false,
+    pause() { this.paused = true; },
+    resume() { this.paused = false; },
+    cancel() { /* Web Speech can keep the global pause flag. */ },
+    speak(item) { if (!this.paused) f.spoken.push(item); },
+  });
+  f.narrator.start(source(['first']));
+  const stale = f.spoken[0].onend;
+  f.narrator.pauseForTurn();
+  assert.equal(engine.paused, false);
+  f.narrator.start(source(['second']));
+  stale();
+  assert.equal(f.narrator.state, 'playing');
+  f.narrator.pause();
+  f.narrator.start(source(['first']), 0, true);
+  assert.deepEqual(f.spoken.map(item => item.text), ['first', 'second']);
+  f.narrator.resume();
+  assert.equal(f.spoken[2].text, 'first');
+  f.narrator.dispose();
+});
+
+test('a rejected startup alignment cannot interrupt the manual page request', async () => {
+  const f = fixture();
+  let reject;
+  f.narrator.start({ next: () => new Promise((_, fail) => { reject = fail; }) });
+  f.narrator.pauseForTurn();
+  const reports = f.reports.length;
+  reject(new Error('Reading interrupted'));
+  await tick();
+  assert.equal(f.reports.length, reports);
+  f.narrator.start(source(['new page']));
+  assert.equal(f.spoken[0].text, 'new page');
+  f.narrator.dispose();
+});
+
 function queuedFixture(alignOverride) {
   const bytes=enc.encode('one.two.three.'), turns=[], previews=[];
   const ranges=new Map([[0,4],[4,8],[8,14]]);

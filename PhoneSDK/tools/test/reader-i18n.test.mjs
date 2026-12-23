@@ -83,6 +83,7 @@ test('Chinese variants follow the primary system language; all others fall back 
 test('static and dynamic messages translate in both languages without altering user titles', () => {
   assert.equal(translate('Pause Narration','zh-CN'),'暂停朗读');
   assert.equal(translate('Pause Narration','en'),'Pause Narration');
+  assert.equal(translate('Retrying narration (2/3)…','zh-CN'),'正在重试朗读（2/3）…');
   assert.equal(translate('15 books','zh-CN'),'15 本书');
   assert.equal(translate('10s','zh-CN'),'10秒');
   assert.equal(translate('Reading · 1.5× · system default','zh-CN'),'正在朗读 · 1.5倍速 · 系统默认');
@@ -114,20 +115,20 @@ test('static localization preserves nested controls, opaque novel content and su
 test('import failures appear next to the picker, stay visible and clear on retry or cancellation', async () => {
   const base = new URL('../../examples/novel-reader/', import.meta.url);
   const html = await readFile(new URL('index.html', base), 'utf8');
-  assert.match(html, /<button id="import-button"[^>]*>[\s\S]*?<\/button>\s*<p id="import-status"/);
+  assert.match(html, /<button id="import-button"[^>]*>[\s\S]*?<\/button>\s*<\/header>\s*<p id="import-status"/);
   const script = await readFile(new URL('plugin.js', base), 'utf8');
   const handlers = ['setImportStatus', 'importNovel'].map(name =>
     script.match(new RegExp(`(?:async )?function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`))[0]).join('\n');
-  const library = { open: false }, importButton = { disabled: false };
+  const library = { hidden: true }, importButton = { disabled: false };
   const importStatus = {
     classList: { toggle(name, value) { importStatus[name] = value; } },
     scrollIntoView({ block }) { this.scrolled = block; },
   };
   const context = {
-    importButton, importStatus, element: () => library, t: text => translate(text, 'zh-CN'),
+    importButton, importStatus, showLibrary() { library.hidden = false; }, t: text => translate(text, 'zh-CN'),
     database: { pickBook: async () => ({ file: { name: 'demo.epub', fileId: 'demo' } }), deleteBook: async () => true },
     reloadBooks: async () => {}, setStatus: () => assert.fail('Unexpected footer update'),
-    async openBook(id, { reportIndex }) {
+    async prepareBook(id, { reportIndex }) {
       reportIndex('Indexing');
       throw new Error('Encrypted or DRM-protected EPUB files are not supported');
     },
@@ -137,7 +138,7 @@ test('import failures appear next to the picker, stay visible and clear on retry
   assert.equal(importStatus.textContent, '导入失败：不支持加密或 DRM 保护的 EPUB 文件');
   assert.equal(importStatus.error, true);
   assert.equal(importStatus.hidden, false);
-  assert.equal(library.open, true);
+  assert.equal(library.hidden, false);
   assert.equal(importStatus.scrolled, 'nearest');
   assert.equal(importButton.disabled, false);
   context.database.pickBook = async () => null;
@@ -146,6 +147,35 @@ test('import failures appear next to the picker, stay visible and clear on retry
   await retry;
   assert.equal(importStatus.hidden, true);
   assert.equal(importButton.disabled, false);
+});
+
+test('new and duplicate imports stay on the shelf without opening or switching books', async () => {
+  const js = await readFile(new URL('../../examples/novel-reader/plugin.js', import.meta.url), 'utf8');
+  const handler = js.match(/async function importNovel\(\) \{[\s\S]*?\n\}/)[0];
+  for (const duplicate of [false, true]) {
+    const reports = [], calls = [];
+    const context = {
+      importButton: {}, shelf: { hidden: false }, current: { fileId: 'active' }, voiceDisposed: false,
+      database: { pickBook: async () => ({ file: { fileId: 'new', name: 'demo.txt' }, duplicate }) },
+      async prepareBook(id, options) {
+        calls.push([id, options.forImport]);
+        return { metadata: { format: 'txt', encoding: 'utf-8' } };
+      },
+      async reloadBooks(change) {
+        assert.equal(change.added, 'new');
+        calls.push('refresh');
+        context.setImportStatus(change.message);
+      },
+      async openBook() { calls.push('open'); },
+      setImportStatus(message) { reports.push(translate(message, 'zh-CN')); },
+    };
+    await runInNewContext(handler + '\nimportNovel()', context);
+    assert.deepEqual(calls, duplicate ? [] : [['new', true], 'refresh']);
+    assert.equal(context.shelf.hidden, false);
+    assert.equal(context.current.fileId, 'active');
+    assert.equal(context.importButton.disabled, false);
+    assert.equal(reports.at(-1), duplicate ? '《demo.txt》已在书架中。' : 'TXT 导入成功，检测到编码：utf-8。');
+  }
 });
 
 test('all static English UI copy has a Chinese translation', async () => {
@@ -163,6 +193,7 @@ test('voice probe is removed and page-mode narration is gated in UI and handler'
   const script=await readFile(new URL('plugin.js',base),'utf8');
   assert.doesNotMatch(html,/speech-test|Test Voice/);
   assert.doesNotMatch(script,/createSpeechProbe|speech\.speak/);
-  assert.match(script,/disabled = !speechAllowed \|\| current\?\.readingMode !== 'page'/);
+  assert.match(script,/const page = current\?\.readingMode === 'page'/);
+  assert.match(script,/#speech-preview'\)\.disabled = !speechAllowed \|\| !page \|\| blocked/);
   assert.match(script,/function startNarration\(startOffset = currentOffset, freshOutput = false\) \{\s*if \(current\?\.readingMode !== 'page'\)/);
 });

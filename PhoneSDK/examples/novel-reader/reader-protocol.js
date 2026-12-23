@@ -181,6 +181,17 @@ export function encodeFollow(session, requestId, offset, preview = false) {
   return data;
 }
 
+export function encodePageTurn(session, requestId, direction) {
+  if (direction !== readerControl.pageUp && direction !== readerControl.pageDown)
+    throw new RangeError('Invalid page direction');
+  const data = new Uint8Array(11);
+  const view = new DataView(data.buffer);
+  data[0] = PROTOCOL_VERSION; data[1] = 15;
+  view.setUint32(2, session); view.setUint32(6, requestId);
+  data[10] = direction;
+  return data;
+}
+
 export function encodeClose(session) {
   const data = new Uint8Array(6);
   const view = new DataView(data.buffer);
@@ -218,6 +229,9 @@ export function decodeReaderEvent(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const event = bytes[1];
   const session = view.getUint32(2);
+  if (event === 11 && bytes.length === 11 && session && view.getUint32(6) && bytes[10] <= 7) {
+    return { type: 'slide', session, token: view.getUint32(6), part: bytes[10] };
+  }
   if (event === 10 && bytes.length === 15 && session && view.getUint32(7) &&
       Object.values(directoryOp).includes(bytes[6])) {
     return { type: 'directory', session, op: bytes[6], token: view.getUint32(7), value: view.getUint32(11) };

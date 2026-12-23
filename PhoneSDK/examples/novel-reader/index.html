@@ -9,39 +9,47 @@
   </head>
   <body>
     <main class="layout">
-      <header class="topbar">
-        <details class="library" id="library">
-          <summary>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h4v16H3zM10 4v16M14 5l4-1 4 15-4 1z"/></svg>
-            Library
-          </summary>
-          <div class="panel library-body">
-            <button id="import-button" class="primary" type="button" aria-describedby="import-status file-import-hint" disabled>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-              Import TXT / EPUB / PDF
-            </button>
-            <p id="import-status" class="status" role="status" aria-live="polite" hidden></p>
-            <div class="setting">
-              <label for="encoding">TXT Encoding</label>
-              <select id="encoding">
-                <option value="auto">Auto Detect</option>
-                <option value="utf-8">UTF-8</option>
-                <option value="gb18030">GBK / GB18030</option>
-                <option value="utf-16le">UTF-16 LE</option>
-                <option value="utf-16be">UTF-16 BE</option>
-              </select>
-            </div>
-            <p class="hint">PDF: text-based files only, up to 128 MiB. Scanned pages need OCR; password-protected PDFs are not supported.</p>
-            <p id="file-import-hint" class="hint">Files are stored by the app. Storage usage will appear here.</p>
-            <div class="section-heading">
+      <section class="library" id="library" aria-labelledby="library-title">
+        <header class="library-header">
+          <button id="back-to-reader" type="button" aria-label="Back to reader" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+          </button>
+          <h1 id="library-title">My Library</h1>
+          <button id="import-button" class="primary" type="button" aria-describedby="import-status file-import-hint" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            Import
+          </button>
+        </header>
+        <p id="import-status" class="status" role="status" aria-live="polite" hidden></p>
+        <div class="library-tools">
+          <details class="import-info">
+            <summary>
               <span id="book-count">0 books</span>
-              <button id="user-guide" type="button">User Guide</button>
-            </div>
-            <div id="book-list" class="book-list"></div>
-          </div>
-        </details>
+              <svg viewBox="0 0 24 24" role="img" aria-label="Import information"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/></svg>
+            </summary>
+            <p class="hint">Supported formats: TXT, EPUB and PDF</p>
+            <p class="hint">PDFs must be 128 MB or smaller, contain extractable text and have no password protection.</p>
+            <p id="file-import-hint" class="hint">Files are stored by the app. Storage usage will appear here.</p>
+          </details>
+          <button id="user-guide" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1Zm0 0v14"/>
+            </svg>
+            User Guide
+          </button>
+        </div>
+        <div id="book-list" class="book-list"></div>
+      </section>
+      <nav class="reader-nav">
+        <button id="open-library" type="button" aria-controls="library" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="4" width="4" height="16" rx="1"/>
+            <path d="M3 8h4m3-4v16m3-15 4-1 4 15-4 1z"/>
+          </svg>
+          Library
+        </button>
         <button id="bridge-state" class="connection" type="button">Connecting to glasses…</button>
-      </header>
+      </nav>
 
       <div id="empty-state" class="panel empty-state">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>
@@ -63,9 +71,6 @@
               <button type="button" data-action="bookmark" aria-label="Bookmarks">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5q0-2 2-2h10q2 0 2 2v16l-7-5-7 5z"/></svg>
               </button>
-              <button type="button" data-action="delete" aria-label="Delete" class="danger">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 13q0 2 2 2h8q2 0 2-2l1-13M10 10v7M14 10v7"/></svg>
-              </button>
             </div>
           </div>
           <div class="phone-preview-frame">
@@ -77,17 +82,16 @@
             <span id="progress-text">0%</span>
           </div>
           <div class="controls">
-            <button type="button" data-control="pageUp" aria-label="Previous Page">
+            <button id="reader-prev" type="button">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5l-7 7 7 7"/></svg>
+              <span>Previous Page</span>
             </button>
-            <button type="button" data-control="lineUp" aria-label="Previous Line">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 15l7-7 7 7"/></svg>
+            <button id="play-toggle" class="primary" type="button">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l14-8z"/></svg>
+              <span>Auto-turn</span>
             </button>
-            <button id="play-toggle" type="button" data-control="pause">Pause Auto-scroll</button>
-            <button type="button" data-control="lineDown" aria-label="Next Line">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9l7 7 7-7"/></svg>
-            </button>
-            <button type="button" data-control="pageDown" aria-label="Next Page">
+            <button id="reader-next" type="button">
+              <span>Next Page</span>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l7 7-7 7"/></svg>
             </button>
           </div>
@@ -107,7 +111,6 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M6 4v16l14-8z"/></svg>
             Read from Current Position
           </button>
-          <button id="speech-pause" type="button" disabled>Pause Narration</button>
           <button id="speech-stop" type="button" disabled>Stop Speech</button>
         </div>
         <div id="speech-loading" class="speech-loading" role="status" aria-live="polite" hidden><span class="speech-spinner" aria-hidden="true"></span><span id="speech-loading-text"></span></div>
@@ -115,8 +118,8 @@
         <div class="setting">
           <label for="speech-engine">Engine</label>
           <select id="speech-engine" disabled>
-            <option value="system">System TTS</option>
-            <option value="edge" selected>Edge TTS (online)</option>
+            <option value="system" selected>System TTS</option>
+            <option value="edge">Edge TTS (online)</option>
           </select>
         </div>
         <div class="setting">
@@ -126,10 +129,14 @@
           </select>
         </div>
         <p id="speech-voice-hint" class="hint" role="status" hidden></p>
-        <div class="slider">
-          <label class="setting-heading" for="speech-rate">Narration speed <output id="speech-rate-value">1×</output></label>
-          <input id="speech-rate" type="range" min="0.5" max="2" step="0.1" value="1">
+        <div class="setting">
+          <label for="speech-rate">Narration speed</label>
+          <select id="speech-rate"></select>
         </div>
+        <label class="setting setting-toggle">
+          <span>Show illustrations during narration</span>
+          <span class="switch"><input id="speech-images" type="checkbox" checked disabled role="switch"></span>
+        </label>
       </section>
 
       <section class="panel settings" aria-labelledby="settings-title">
@@ -162,21 +169,20 @@
             <option value="24">Fast</option>
           </select>
         </div>
-        <div class="slider" id="page-interval-setting" hidden>
-          <label class="setting-heading" for="page-interval">Page Interval <output id="page-interval-value">10s</output></label>
-          <input id="page-interval" type="range" min="4" max="20" step="1" value="10">
-          <div class="range-limits"><span>4s</span><span>20s</span></div>
+        <div class="setting" id="page-interval-setting" hidden>
+          <label for="page-interval">Page Interval</label>
+          <select id="page-interval"></select>
         </div>
         <button id="push-to-glasses" type="button">Send to Glasses</button>
       </section>
 
       <p id="status" class="status" role="status">Initializing local library…</p>
+      <p id="output-hint" role="status" hidden></p>
     </main>
 
     <section id="reader-ended" class="panel empty-state" role="status" hidden>
       <h1>Reading ended</h1>
     </section>
-    <p id="output-hint" role="status" hidden></p>
     <dialog id="audio-start-dialog" aria-labelledby="audio-start-title" aria-describedby="audio-start-description">
       <h2 id="audio-start-title">Enable narration?</h2>
       <p id="audio-start-description">Start reading this book aloud? Online voices require an internet connection and send the text to the speech provider.</p>
@@ -186,11 +192,17 @@
       </div>
     </dialog>
 
-    <dialog id="delete-book-dialog" aria-labelledby="delete-book-title" aria-describedby="delete-book-name delete-book-description">
+    <dialog id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-name delete-description">
       <form method="dialog">
-        <h2 id="delete-book-title">Delete book?</h2>
-        <p id="delete-book-name" dir="auto"></p>
-        <p id="delete-book-description">Your reading progress and bookmarks will also be deleted. This can't be undone.</p>
+        <h2 id="delete-title">
+          <span data-for="book">Delete book?</span>
+          <span data-for="bookmark">Delete bookmark?</span>
+        </h2>
+        <p id="delete-name" dir="auto"></p>
+        <p id="delete-description">
+          <span data-for="book">Your reading progress and bookmarks will also be deleted. This can't be undone.</span>
+          <span data-for="bookmark">Your reading progress won't change.</span>
+        </p>
         <div class="dialog-actions">
           <button type="submit" value="cancel" autofocus>Cancel</button>
           <button type="submit" value="delete" class="confirm-delete">Delete</button>
@@ -208,5 +220,8 @@
 
     <script type="module" src="./reader-select.js"></script>
     <script type="module" src="./plugin.js"></script>
+    <template id="book-remove-icon">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 13q0 2 2 2h8q2 0 2-2l1-13M10 10v7M14 10v7"/></svg>
+    </template>
   </body>
 </html>

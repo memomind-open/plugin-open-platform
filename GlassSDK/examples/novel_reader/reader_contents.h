@@ -187,6 +187,7 @@ static void toc_open(novel_reader_t *s, key_source_t source)
 {
     contents_t *m = &s->toc;
     if (m->open || !m->panel) return;
+    slide_clear(s);
     m->cancel_retries = 0;
     if (!++m->token) ++m->token;
     s->keys.held_key = 0;

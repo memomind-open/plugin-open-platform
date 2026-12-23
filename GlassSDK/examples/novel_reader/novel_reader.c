@@ -23,6 +23,8 @@ static example_call_ui_t s_call_ui;
 #define COMMAND_WATCH_LOCALE 11U
 #define COMMAND_CONTENTS 12U
 #define COMMAND_JUMP 13U
+#define COMMAND_SLIDE 14U
+#define COMMAND_TURN 15U
 
 #define EVENT_NEED_WINDOW 1U
 #define EVENT_PROGRESS 2U
@@ -34,6 +36,7 @@ static example_call_ui_t s_call_ui;
 #define EVENT_CALL_UI 8U
 #define EVENT_LOCALE 9U
 #define EVENT_CONTENTS 10U
+#define EVENT_SLIDE 11U
 
 #define LOCALE_UNAVAILABLE 0U
 #define LOCALE_CHINESE 1U
@@ -134,6 +137,10 @@ typedef struct {
     contents_t toc;
     gm_plugin_lvgl_obj_t *root;
     gm_plugin_lvgl_obj_t *viewport;
+    gm_plugin_lvgl_obj_t *slide_panel;
+    uint32_t slide_token, slide_ms;
+    uint8_t slide_parts;
+    bool slide_visible;
     gm_plugin_lvgl_obj_t *chapter_label;
     gm_plugin_lvgl_obj_t *footer;
     gm_plugin_lvgl_obj_t *page[2];
@@ -190,6 +197,7 @@ typedef struct {
     uint8_t current_page;
     uint8_t page_type[2];
     uint8_t history_count;
+    bool seek_last_line;
     uint8_t font_mode;
     uint8_t speed;
     uint8_t reading_mode;
@@ -263,6 +271,8 @@ static void write_u32(uint8_t *data, uint32_t value)
     data[2] = (uint8_t)(value >> 8);
     data[3] = (uint8_t)value;
 }
+
+#include "reader_slides.h"
 
 static const gm_plugin_lvgl_font_t *active_font(novel_reader_t *self)
 {
@@ -776,6 +786,7 @@ static void request_seek(novel_reader_t *self, uint32_t offset)
     self->active = 0U;
     self->next_ready = 0U;
     self->resume_offset = offset;
+    self->seek_last_line = false;
     self->scroll_y = 0;
     self->scroll_fraction = 0U;
     self->scroll_elapsed = 0U;
@@ -835,9 +846,10 @@ static void activate_current_page(novel_reader_t *self)
     }
 }
 
-static void promote_page(novel_reader_t *self)
+static void remember_page(novel_reader_t *self)
 {
-    if (self->next_ready == 0U) return;
+    if (self->history_count && self->history[self->history_count - 1U] ==
+        self->page_start[self->current_page]) return;
     if (self->history_count < HISTORY_PAGES)
         self->history[self->history_count++] =
             self->page_start[self->current_page];
@@ -847,6 +859,12 @@ static void promote_page(novel_reader_t *self)
         self->history[HISTORY_PAGES - 1U] =
             self->page_start[self->current_page];
     }
+}
+
+static void promote_page(novel_reader_t *self)
+{
+    if (self->next_ready == 0U) return;
+    remember_page(self);
     self->current_page = (uint8_t)(1U - self->current_page);
     self->scroll_y = 0;
     self->scroll_fraction = 0U;
@@ -895,6 +913,7 @@ static void previous_page(novel_reader_t *self)
 
 static void reset_private_data(novel_reader_t *self)
 {
+    slide_clear(self);
     toc_hide(self);
     self->toc.cancel_retries = 0;
     self->libc->memset(&self->keys, 0, sizeof(self->keys));
@@ -922,6 +941,7 @@ static void reset_private_data(novel_reader_t *self)
     self->page_end[0] = self->page_end[1] = 0U;
     self->page_lines[0] = self->page_lines[1] = 0U;
     self->history_count = 0U;
+    self->seek_last_line = false;
     self->active = 0U;
     self->next_ready = 0U;
     self->final_window = 0U;
@@ -986,6 +1006,7 @@ static void show_exit(novel_reader_t *self)
 static void set_exit_source(novel_reader_t *self, uint8_t source, bool active)
 {
     if (active) {
+        slide_clear(self);
         if (self->exit_sources == 0U) {
             self->exit_elapsed = 0U;
             self->exit_seconds = 0xffU;
@@ -1060,7 +1081,9 @@ static bool handle_window(novel_reader_t *self, const uint8_t *data,
         if (!build_page(self, 0U, self->resume_offset)) return false;
         self->current_page = 0U;
         self->active = 1U;
-        self->scroll_y = 0;
+        self->scroll_y = self->seek_last_line && self->reading_mode == MODE_SCROLL
+            ? (int16_t)((self->page_lines[0] - 1U) * self->line_height) : 0;
+        self->seek_last_line = false;
         position_pages(self);
         activate_current_page(self);
         update_footer(self);
@@ -1094,6 +1117,7 @@ static bool handle_control(novel_reader_t *self, const uint8_t *data,
         if (value > 1U) return false;
         self->display_hidden = value == 0U ? 1U : 0U;
         if (self->display_hidden != 0U) {
+            slide_clear(self);
             self->ui->obj_add_flag(self->chapter_label, GM_PLUGIN_LVGL_FLAG_HIDDEN);
             self->ui->obj_add_flag(self->viewport, GM_PLUGIN_LVGL_FLAG_HIDDEN);
             self->ui->obj_add_flag(self->footer, GM_PLUGIN_LVGL_FLAG_HIDDEN);
@@ -1124,6 +1148,7 @@ static bool handle_control(novel_reader_t *self, const uint8_t *data,
             restore_icon(self);
         }
         self->narration_state = (uint8_t)value;
+        if (value != 1U) slide_clear(self);
         if (value == 0U) {
             clear_highlight(self);
         } else {
@@ -1143,6 +1168,12 @@ static bool handle_control(novel_reader_t *self, const uint8_t *data,
     case CONTROL_LINE_UP:
         clear_highlight(self);
         self->page_elapsed = 0U;
+        if (self->active && self->reading_mode == MODE_SCROLL &&
+            self->scroll_y < self->line_height && self->history_count) {
+            previous_page(self);
+            self->seek_last_line = true;
+            return true; /* Report the actual line only after layout. */
+        }
         advance_pixels(self, (int16_t)-self->line_height);
         break;
     case CONTROL_LINE_DOWN:
@@ -1168,6 +1199,7 @@ static bool handle_control(novel_reader_t *self, const uint8_t *data,
         uint32_t offset = visible_offset(self);
         self->reading_mode = value == MODE_PAGE ? MODE_PAGE : MODE_SCROLL;
         if (self->reading_mode == MODE_SCROLL) {
+            slide_clear(self);
             self->follow_request = 0U;
             self->narration_state = 0U;
             clear_highlight(self);
@@ -1299,16 +1331,34 @@ static bool handle_follow(novel_reader_t *self, const uint8_t *data,
     bool ready = false;
     /* A FOLLOW queued before switching modes must not seek or pause scrolling. */
     if (self->reading_mode != MODE_PAGE) return false;
-    if (length != 14U || self->session == 0U ||
+    bool turn = data[1] == COMMAND_TURN;
+    if (length != (turn ? 11U : 14U) || self->session == 0U ||
         read_u32(data + 2) != self->session || read_u32(data + 6) == 0U)
         return false;
-    offset = read_u32(data + 10);
+    slot = self->current_page;
+    if (turn) {
+        if (!self->active || s_call_ui.active || self->exit_sources) return false;
+        offset = self->page_start[slot];
+        if (data[10] == CONTROL_PAGE_UP) {
+            if (self->history_count) offset = self->history[--self->history_count];
+        } else if (data[10] == CONTROL_PAGE_DOWN) {
+            uint32_t next = self->page_end[slot];
+            if (self->next_ready && self->page_type[1U - slot] == PAGE_IMAGE)
+                next = self->page_end[1U - slot];
+            if (next < self->total_bytes) offset = next;
+        } else return false;
+        slide_clear(self);
+        clear_highlight(self);
+    } else offset = read_u32(data + 10);
     if (offset >= self->total_bytes) return false;
+    /* A voice may realign within the same page after a speed/voice change.
+     * Only crossing its end creates a new back-navigation entry. */
+    if (self->active && offset > self->page_start[slot] && offset >= self->page_end[slot])
+        remember_page(self);
     self->playing = 0U;
     self->follow_request = read_u32(data + 6);
     /* Keep the already laid-out page, even when prefetch has replaced its
      * backing text window. Only an uncached seek needs another layout. */
-    slot = self->current_page;
     if (self->active != 0U && self->page_start[slot] == offset) {
         ready = true;
     } else {
@@ -1380,6 +1430,8 @@ static bool receive_message(novel_reader_t *self, const uint8_t *data,
     case COMMAND_CHAPTER: return handle_chapter(self, data, length);
     case COMMAND_IMAGE_BEGIN: return handle_image_begin(self, data, length);
     case COMMAND_IMAGE_TILE: return handle_image_tile(self, data, length);
+    case COMMAND_SLIDE: return slide_receive(self, data, length);
+    case COMMAND_TURN:
     case COMMAND_FOLLOW: return !self->toc.open && handle_follow(self, data, length);
     case COMMAND_CONTENTS: return toc_receive(self, data, length);
     case COMMAND_JUMP: return toc_jump(self, data, length);
@@ -1460,6 +1512,16 @@ static gm_plugin_result_t create_ui(novel_reader_t *self)
     self->viewport = self->ui->obj_create(self->root);
     self->page[0] = self->ui->label_create(self->viewport);
     self->page[1] = self->ui->label_create(self->viewport);
+    /* Optional LVGL 1.1. Older hosts retain ordinary image pages and speech. */
+    if (self->ui->struct_size >= GM_PLUGIN_LVGL_API_1_1_SIZE &&
+        GM_PLUGIN_VERSION_COMPATIBLE(self->ui->api_version, GM_PLUGIN_VERSION(1U, 1U)) &&
+        self->ui->image_create) {
+        self->slide_panel = self->ui->obj_create(self->root);
+        if (self->slide_panel) {
+            self->ui->obj_add_flag(self->slide_panel, GM_PLUGIN_LVGL_FLAG_HIDDEN);
+            style_black_panel(self, self->slide_panel);
+        }
+    }
     self->icon[0] = self->ui->line_create(self->root);
     self->icon[1] = self->ui->line_create(self->root);
     if (!toc_create(self)) return GM_PLUGIN_ENOMEM;
@@ -1581,6 +1643,7 @@ static void on_loop(void *opaque, uint32_t elapsed_ms)
         return;
     }
     sync_call_ui(self, elapsed_ms);
+    slide_tick(self, elapsed_ms);
     self->locale_elapsed += elapsed_ms > 1000U ? 1000U : elapsed_ms;
     if (self->locale_elapsed >= 1000U) {
         self->locale_elapsed = 0U;
@@ -1806,6 +1869,7 @@ static void on_stop(void *opaque)
     self->libc->memset(&self->toc, 0, sizeof(self->toc));
     self->root = 0;
     self->viewport = 0;
+    self->slide_panel = 0;
     self->chapter_label = 0;
     self->footer = 0;
     self->page[0] = self->page[1] = 0;
