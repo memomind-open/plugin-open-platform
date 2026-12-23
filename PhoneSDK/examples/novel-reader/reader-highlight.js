@@ -1,9 +1,7 @@
 import { encodeHighlight } from './reader-protocol.js';
 
-// Keep UTF-16 speech boundaries mapped to UTF-8 book offsets, not string indices.
-export function spokenSentenceRange(chunk, index) {
-  if (!chunk?.text?.length || !Array.isArray(chunk.positions)) return null;
-  const text = chunk.text;
+// Speech synthesis and String.slice both use UTF-16 indices.
+export function spokenSentenceBounds(text, index) {
   const stop = i => /[。！？!?；;\n]/u.test(text[i]) ||
     (text[i] === '.' && !(/[0-9]/.test(text[i-1] || '') && /[0-9]/.test(text[i+1] || '')));
   const cursor = Math.max(0, Math.min(index, text.length - 1));
@@ -15,13 +13,19 @@ export function spokenSentenceRange(chunk, index) {
     while (end < text.length && !stop(end)) end++;
     if (end < text.length) end++;
     while (end < text.length && /[”’」』"']/u.test(text[end])) end++;
-    if (cursor < end || end === text.length) {
-      const from = chunk.positions[start], to = chunk.positions[end];
-      return Number.isInteger(from) && Number.isInteger(to) && from < to ? {start:from,end:to} : null;
-    }
+    if (cursor < end || end === text.length) return { start, end };
     start = end;
   }
   return null;
+}
+
+// Keep UTF-16 speech boundaries mapped to UTF-8 book offsets, not string indices.
+export function spokenSentenceRange(chunk, index) {
+  if (!chunk?.text?.length || !Array.isArray(chunk.positions)) return null;
+  const bounds = spokenSentenceBounds(chunk.text, index);
+  if (!bounds) return null;
+  const from = chunk.positions[bounds.start], to = chunk.positions[bounds.end];
+  return Number.isInteger(from) && Number.isInteger(to) && from < to ? {start:from,end:to} : null;
 }
 
 // The phone follows the unread part of a sentence. The glasses still receive

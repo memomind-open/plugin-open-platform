@@ -3,6 +3,30 @@ import assert from 'node:assert/strict';
 import { createFollowSync } from '../../examples/novel-reader/reader-follow.js';
 import { decodeReaderEvent } from '../../examples/novel-reader/reader-protocol.js';
 
+test('a narrated page turn accepts only its own layout reply, not a transport ACK or stale progress', async () => {
+  const sent = [];
+  const gate = createFollowSync(data => { sent.push([...data]); return {sent:true}; });
+  const turn = gate.align(7, {direction:6});
+  await Promise.resolve();
+  assert.deepEqual(sent[0], [1,15,0,0,0,7,0,0,0,1,6]);
+  const ack = {type:'followReady',session:7,requestId:1,offset:500,endOffset:700};
+  assert.equal(gate.accept({...ack,type:'progress'}), false);
+  assert.equal(gate.accept({...ack,requestId:2}), false);
+  assert.equal(gate.accept({...ack,session:8}), false);
+  assert.equal(gate.pending, true);
+  assert.equal(gate.accept(ack), true);
+  assert.equal((await turn).offset, 500);
+  const back = gate.align(7, {direction:5});
+  await Promise.resolve();
+  assert.deepEqual(sent[1], [1,15,0,0,0,7,0,0,0,2,5]);
+  gate.cancel();
+  await assert.rejects(back, /interrupted/);
+  assert.equal(gate.accept({...ack,requestId:2}), false);
+  await assert.rejects(gate.align(7,{direction:4}),/Invalid page direction/);
+  const failed = createFollowSync(() => ({sent:false}));
+  await assert.rejects(failed.align(7,{direction:6}),/did not receive/);
+});
+
 test('page preview uses separate command/reply and rejects unavailable ranges', async () => {
   let packet;const gate=createFollowSync(data=>{packet=data;},globalThis,true);
   const wait=gate.align(3,{offset:123});await Promise.resolve();assert.equal(packet[1],9);

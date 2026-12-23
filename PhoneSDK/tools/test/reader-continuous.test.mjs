@@ -6,6 +6,21 @@ const enc = new TextEncoder();
 const tick = async () => { for(let i=0;i<30;i++) await Promise.resolve(); };
 const windowOf = text => ({bytes:enc.encode(text),byteOffset:0,final:true});
 
+test('manual turns reuse the confirmed layout and continue following at the next boundary', async () => {
+  const requests = [];
+  const follower = createAudioFollower(async offset => {
+    requests.push(offset);
+    return { offset, endOffset: offset + 10 };
+  }, () => true, assert.fail);
+  await follower.initialize(10, { offset: 10, endOffset: 20 });
+  follower.update(19);
+  assert.deepEqual(requests, []);
+  follower.update(20);
+  await tick();
+  assert.deepEqual(requests, [20]);
+  follower.dispose();
+});
+
 test('Edge short-first ramp preserves all bytes and positions across prepared commits', async () => {
   for (const raw of [('这是中文测试文字。'.repeat(200)), ('A simple English sentence with several words for testing. '.repeat(100))]) {
     const w=windowOf(raw), positions=[];
@@ -108,6 +123,42 @@ test('many page boundaries remain within one utterance; progress does not cancel
   f.spoken[0].onend();f.spoken[1].onstart();await tick();
   assert.equal(f.spoken.length,3);assert.equal(f.spoken[1].text.length,1200);
   f.narrator.dispose();assert.equal(f.timers.size,0);
+});
+
+test('system pause without boundaries resumes at the highlighted sentence across repeated pauses', async () => {
+  const second = '😀第二句还需要继续朗读。', third = '第三句的内容也要从开头读起。';
+  const f = fixture('“第一句。”' + second + third);
+  await tick();
+  for (const remaining of [second + third, third]) {
+    f.spoken.at(-1).onstart();
+    f.advance(3000);
+    f.narrator.pause();
+    assert.equal(f.timers.size, 0);
+    f.narrator.resume();
+    await tick();
+    assert.equal(f.spoken.at(-1).text, remaining);
+  }
+  f.narrator.dispose();
+});
+
+test('system sentence fallback handles decimals and yields to late word boundaries', async () => {
+  const sentence = '“A price of 3.14 is just an example.” Another sentence.';
+  const f = fixture('First sentence. ' + sentence);
+  await tick();
+  f.spoken[0].onstart();
+  f.advance(3000);
+  f.narrator.pause();
+  f.narrator.resume();
+  await tick();
+  assert.equal(f.spoken.at(-1).text, sentence);
+  f.spoken.at(-1).onstart();
+  f.advance(3000);
+  f.spoken.at(-1).onboundary({charIndex: 3});
+  f.narrator.pause();
+  f.narrator.resume();
+  await tick();
+  assert.equal(f.spoken.at(-1).text, sentence.slice(3));
+  f.narrator.dispose();
 });
 
 test('missing progress gets explicitly approximate tracking; real events override it and pause clears timers', async () => {

@@ -52,6 +52,7 @@ export function installSelects(doc = document) {
         choice.className = option.selected ? 'selected' : '';
         choice.setAttribute('aria-pressed', String(option.selected));
         choice.onclick = () => {
+          if (option.selected) { close(); return; }
           select.value = option.value;
           close();
           select.dispatchEvent(new Event('change', { bubbles: true }));

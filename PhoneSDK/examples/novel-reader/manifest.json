@@ -1,7 +1,7 @@
 {
   "id": "com.memomind.example.novel-reader",
   "name": "Smart Reader",
-  "version": "0.4.55",
+  "version": "0.4.71",
   "entry": "index.html",
   "bridgeVersion": "2.0",
   "permissions": [
@@ -47,7 +47,7 @@
     "protocols": [
       {
         "id": "gm.novel-reader",
-        "minVersion": "1.13"
+        "minVersion": "1.15"
       }
     ]
   },

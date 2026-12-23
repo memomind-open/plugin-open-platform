@@ -16,6 +16,8 @@ test('empty library includes both readable guides; existing novels replace fallb
   const books=await storage.listBooks();assert.equal(books.length,2);
   assert.match(GUIDES[0].text,/^使用说明\n\n第一章/);
   assert.match(GUIDES[1].text,/^User Guide\n\nChapter 1/);
+  assert.match(GUIDES[0].text,/卸载 MemoMind 应用或清除应用数据后，需要重新导入/);
+  assert.match(GUIDES[1].text,/uninstall MemoMind or clear its app data, you will need to import your books again/);
   for(const guide of GUIDES) {
     const {file}=await storage.getBook(guide.fileId);
     const indexed=await indexPersistentNovel(storage,file);
@@ -45,7 +47,11 @@ test('Chinese system variants select Chinese; other languages select English',()
   for(const tag of ['en-US','ja','fr','de','']) assert.equal(guideForLanguage(tag).language,'en');
 });
 
-test('guide-only startup honors saved narration and voice settings, including Not now', async () => {
+test('startup stays on the shelf and preserves narration preferences for a later selection', async () => {
+  const html = await readFile(new URL('../../examples/novel-reader/index.html', import.meta.url), 'utf8');
+  assert.match(html, /<section class="library" id="library" aria-labelledby="library-title">/);
+  assert.match(html, /<button id="back-to-reader"[^>]* hidden>/);
+  assert.match(html, /<button id="open-library"[^>]*aria-controls="library"/);
   const js = await readFile(new URL('../../examples/novel-reader/plugin.js', import.meta.url), 'utf8');
   const startup = ['restoreVoice', 'changeEngine', 'initialize', 'tryAutoNarration']
     .map(name => js.match(new RegExp(`(?:async )?function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`))[0]).join('\n');
@@ -68,15 +74,22 @@ test('guide-only startup honors saved narration and voice settings, including No
       VOICE_STORAGE_KEY: 'legacy', ENGINE_STORAGE_KEY: 'engine', engineVoices: { system: '', edge: '' },
       waitWithTimeout: promise => promise, validVoicePreference, voiceDisposed: false, renderVoices() {},
       saveEngine() { storage.set('engine', { autoNarration: context.autoNarration, glassesDisplay: context.glassesDisplay }); },
-      systemSynth: {}, edgeSpeech: { env: {} }, reportNarration() {}, narrator: { dispose() {} },
+      systemSynth: {}, edgeSpeech: { env: {} }, speechRate: { value: '1' }, reportNarration() {}, narrator: { dispose() {} },
       createNarrator: () => ({ state: 'idle', setVoice(value) { selected = value; }, setRate() {} }),
       element: () => ({ value: 1, showModal() { prompts++; } }), setStatus(message) { assert.fail(message); },
       autoNarration: true, audioPromptDecision: 'pending', shouldAutoNarrate, speechAllowed: true, connected: true,
       readyNarrationSession: 7, currentSession: 7, autoStartSession: 7, manualGuideSession: 0, currentOffset: 0, currentFile: {},
-      findCachedWindow: () => ({}), document: { hidden: false },
+      current: undefined, findCachedWindow: () => ({}), document: { hidden: false },
     };
     await runInNewContext(startup + '\ninitialize()', context);
-    assert.equal(opened, guideForLanguage(lang).fileId);
+    assert.equal(opened, undefined);
+    assert.equal(context.books.length, 2);
+    assert.equal(context.importButton.disabled, false);
+    assert.equal(prompts, 0);
+    await context.openBook(guideForLanguage(lang).fileId);
+    assert.equal(context.current.fileId, guideForLanguage(lang).fileId);
+    assert.equal(context.speechEngine, saved?.engine ?? 'system');
+    if (!saved || saved.engine === 'system') assert.equal(context.voiceSynth, context.systemSynth);
     context.tryAutoNarration();
     assert.equal(prompts, saved?.autoNarration === false ? 0 : 1);
     assert.equal(context.glassesDisplay, saved?.glassesDisplay !== false || saved.autoNarration === false);
@@ -87,9 +100,40 @@ test('guide-only startup honors saved narration and voice settings, including No
   }
 });
 
+test('the current shelf cover returns to the live book or guide without reopening it', async () => {
+  const js = await readFile(new URL('../../examples/novel-reader/plugin.js', import.meta.url), 'utf8');
+  const calls = [], cover = {}, reveal = () => {};
+  const context = {
+    voiceDisposed: false, shelf: { hidden: false }, readerView: { hidden: false },
+    current: { fileId: 'book' }, currentFile: {}, window: { scrollY: 132 },
+    database: { isBuiltInGuide: id => id === 'guide' },
+    captureBookOpening(node) { assert.equal(node, cover); return reveal; },
+    showReader(y, animation) { assert.equal(animation, reveal); calls.push(['return', y]); },
+    async openBook(id) { calls.push(['open', id]); },
+    async openGuide(id) { calls.push(['guide', id]); },
+    setImportStatus: assert.fail,
+  };
+  runInNewContext(js.match(/function openShelfBook\([^)]*\) \{[\s\S]*?\n\}/)[0], context);
+  context.openShelfBook('book', cover);
+  context.openShelfBook('other', cover);
+  context.openShelfBook('guide', cover);
+  context.current = { fileId: 'guide' };
+  context.openShelfBook('guide', cover);
+  context.readerView.hidden = true;
+  context.openShelfBook('guide', cover);
+  context.voiceDisposed = true;
+  context.openShelfBook('other', cover);
+  assert.deepEqual(calls, [
+    ['return', 132], ['open', 'other'], ['guide', 'guide'], ['return', 132], ['guide', 'guide'],
+  ]);
+});
+
 test('guides cannot be removed; only a confirmed file deletion closes the reading session', async () => {
   const js = await readFile(new URL('../../examples/novel-reader/plugin.js', import.meta.url), 'utf8');
-  const calls = [], notices = [], button = { disabled: false };
+  const html = await readFile(new URL('../../examples/novel-reader/index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /data-action="delete"/);
+  assert.match(html, /<template id="book-remove-icon">/);
+  const calls = [], notices = [], button = { disabled: false, isConnected: true };
   const file = { fileId: 'b'.repeat(32), name: 'User Guide.txt', size: 128 };
   const values = new Map();
   let outcome = false;
@@ -116,40 +160,42 @@ test('guides cannot be removed; only a confirmed file deletion closes the readin
   const context = {
     database, gm, currentSession: 7, currentFile: file, currentOffset: 0, saveTimer: undefined,
     glassesDirectory: { close() {} },
-    t: text => text, voiceDisposed: false, confirmBookRemoval(title) {
+    t: text => text, voiceDisposed: false, confirmRemoval(kind, title) {
+      assert.equal(kind, 'book');
       assert.equal(title, book.title); calls.push('confirm'); return true;
     },
-    element: () => button, setStatus: (...args) => notices.push(args),
+    shelf: {hidden: false}, importButton: {disabled: false}, setImportStatus: (...args) => notices.push(args),
     narrator: { stop() { calls.push('stop'); } }, cancelImageTransfers() {}, clearTimeout,
-    renderReader() {}, closePdfReader() {}, reloadBooks() {}, READER_CHANNEL: 20050, encodeClose: id => id,
+    renderReader() {}, closePdfReader() {}, reloadBooks(change) {
+      assert.equal(change.removed, book.fileId);
+      context.setImportStatus(change.message);
+    }, READER_CHANNEL: 20050, encodeClose: id => id,
   };
-  runInNewContext(js.match(/async function removeCurrentBook\(button\) \{[\s\S]*?\n\}/)[0], context);
-  runInNewContext(js.match(/function updateDeleteButton\(\) \{[\s\S]*?\n\}/)[0], context);
+  runInNewContext(js.match(/async function removeBook\(button, book\) \{[\s\S]*?\n\}/)[0], context);
+  assert.match(js, /if \(!database\.isBuiltInGuide\(book\.fileId\)\) \{\s*const remove/);
   for (const guide of GUIDES) {
     context.current = guide;
-    context.updateDeleteButton();
-    assert.equal(button.hidden, true);
-    await context.removeCurrentBook(button);
+    await context.removeBook(button, guide);
     assert.equal(context.current, guide);
     assert.equal(notices.at(-1)[1], true);
   }
   assert.deepEqual(calls, []);
   context.current = book; // An imported file with the same name is not a built-in guide.
-  context.updateDeleteButton();
-  assert.equal(button.hidden, false);
-  const confirmRemoval = context.confirmBookRemoval;
-  context.confirmBookRemoval = () => false;
-  await context.removeCurrentBook(button);
+  assert.match(js, /removeBook\(remove, book\)/);
+  const confirmRemoval = context.confirmRemoval;
+  context.confirmRemoval = () => false;
+  await context.removeBook(button, book);
   assert.deepEqual(calls, []);
   assert.equal(context.current, book);
   assert.equal(context.currentSession, 7);
-  context.confirmBookRemoval = () => { context.current = GUIDES[0]; return true; };
-  await context.removeCurrentBook(button);
+  context.confirmRemoval = () => { button.isConnected = false; return true; };
+  await context.removeBook(button, book);
   assert.deepEqual(calls, []);
+  button.isConnected = true;
   context.current = book;
-  context.confirmBookRemoval = confirmRemoval;
+  context.confirmRemoval = confirmRemoval;
   for (outcome of [false, new Error('Permission denied')]) {
-    await context.removeCurrentBook(button);
+    await context.removeBook(button, book);
     assert.equal(button.disabled, false);
     assert.equal(context.current, book);
     assert.equal(context.currentSession, 7);
@@ -161,7 +207,7 @@ test('guides cannot be removed; only a confirmed file deletion closes the readin
     assert.equal(meta.chapters[0].title, 'Start');
   }
   outcome = true;
-  await context.removeCurrentBook(button);
+  await context.removeBook(button, book);
   assert.deepEqual(calls, ['confirm', file.fileId, 'stop', 7]);
   assert.equal(context.current, undefined);
   assert.equal(context.currentSession, 0);
@@ -169,35 +215,99 @@ test('guides cannot be removed; only a confirmed file deletion closes the readin
   assert.deepEqual(notices.at(-1), ['File removed from the phone library.']);
 });
 
-test('book removal requires an explicit Delete every time, never a stale confirmation or backdrop tap', async () => {
+test('removing a shelf book does not open it or stop a different reading session', async () => {
+  const js = await readFile(new URL('../../examples/novel-reader/plugin.js', import.meta.url), 'utf8');
+  const calls = [], book = { fileId: 'other', title: 'Other book' };
+  const context = {
+    voiceDisposed: false, current: { fileId: 'reading' }, currentSession: 9,
+    shelf: { hidden: false }, importButton: { disabled: false },
+    database: { isBuiltInGuide: () => false, deleteBook(id) { calls.push(id); return true; } },
+    confirmRemoval(kind, title) { assert.equal(kind, 'book'); calls.push(title); return true; },
+    closePdfReader(id) { calls.push('close ' + id); }, reloadBooks(change) {
+      assert.equal(change.removed, book.fileId);
+      calls.push('reload');
+      context.setImportStatus(change.message);
+    },
+    setImportStatus(message, error) { assert.ok(!error, message); calls.push(message); },
+  };
+  runInNewContext(js.match(/async function removeBook\(button, book\) \{[\s\S]*?\n\}/)[0], context);
+  await context.removeBook({ isConnected: true }, book);
+  assert.deepEqual(calls, ['Other book', 'other', 'close other', 'reload', 'File removed from the phone library.']);
+  assert.equal(context.current.fileId, 'reading');
+  assert.equal(context.currentSession, 9);
+  assert.equal(context.shelf.inert, false);
+});
+
+test('book and bookmark removal require explicit Delete, never a stale confirmation or backdrop tap', async () => {
   const base = new URL('../../examples/novel-reader/', import.meta.url);
   const js = await readFile(new URL('plugin.js', base), 'utf8');
   const html = await readFile(new URL('index.html', base), 'utf8');
-  const markup = html.match(/<dialog id="delete-book-dialog"[\s\S]*?<\/dialog>/)[0];
+  const markup = html.match(/<dialog id="delete-dialog"[\s\S]*?<\/dialog>/)[0];
   assert.match(markup, /<form method="dialog">/);
   assert.match(markup, /value="cancel" autofocus>Cancel/);
   assert.match(markup, /value="delete"[^>]*>Delete/);
   const name = {}, listeners = {};
   const prompt = {
+    dataset: {},
     addEventListener(type, callback) { listeners[type] = callback; },
     showModal() { this.open = true; },
     close(value = this.returnValue) { this.open = false; this.returnValue = value; listeners.close(); },
   };
-  const context = { element: id => id === '#delete-book-dialog' ? prompt : name };
-  runInNewContext(js.slice(js.indexOf('function confirmBookRemoval('), js.indexOf('async function removeCurrentBook(')), context);
+  const context = { element: id => id === '#delete-dialog' ? prompt : name };
+  runInNewContext(js.slice(js.indexOf('function confirmRemoval('), js.indexOf('async function removeBook(')), context);
   const title = '<img src=x> Contents';
-  const first = context.confirmBookRemoval(title);
+  const first = context.confirmRemoval('book', title);
+  assert.equal(prompt.dataset.kind, 'book');
   assert.equal(name.textContent, title);
-  assert.equal(await context.confirmBookRemoval('other'), false);
+  assert.equal(await context.confirmRemoval('bookmark', 'other'), false);
   prompt.close('delete');
   assert.equal(await first, true);
-  const back = context.confirmBookRemoval(title);
+  const back = context.confirmRemoval('bookmark', '50% · Chapter 2');
+  assert.equal(prompt.dataset.kind, 'bookmark');
+  assert.equal(name.textContent, '50% · Chapter 2');
   prompt.close();
   assert.equal(await back, false);
-  const outside = context.confirmBookRemoval(title);
+  const outside = context.confirmRemoval('bookmark', title);
   listeners.click({ target: name, currentTarget: prompt });
   assert.equal(prompt.open, true);
   listeners.click({ target: prompt, currentTarget: prompt });
   assert.equal(await outside, false);
   assert.equal(name.textContent, '');
+});
+
+test('bookmark confirmation uses the latest progress and cannot delete a replaced bookmark', async () => {
+  const js = await readFile(new URL('../../examples/novel-reader/plugin.js', import.meta.url), 'utf8');
+  const bookmark = { offset: 24 }, row = { querySelectorAll: () => [] };
+  const calls = [];
+  const context = {
+    current: { fileId: 'one', bookmarks: [bookmark], progressOffset: 24 },
+    bookmarkLabel: () => '24% · Chapter 1', voiceDisposed: false,
+    confirmRemoval(kind, label) {
+      assert.equal(kind, 'bookmark');
+      assert.equal(label, '24% · Chapter 1');
+      return new Promise(resolve => { context.answer = resolve; });
+    },
+    database: { async deleteBookmark(book, offset) {
+      calls.push([book.progressOffset, offset]);
+      return { ...book, bookmarks: [] };
+    } },
+    refreshBookmarks() {}, setStatus(message, error) { assert.ok(!error, message); },
+  };
+  runInNewContext(js.match(/async function deleteBookmark\(bookmark, row\) \{[\s\S]*?\n\}/)[0], context);
+  for (const change of [{ fileId: 'two' }, { bookmarks: [{ offset: 24 }] }, {}]) {
+    const original = context.current;
+    const pending = context.deleteBookmark(bookmark, row);
+    context.current = { ...original, ...change };
+    context.answer(Object.keys(change).length > 0);
+    await pending;
+    assert.deepEqual(calls, []);
+    context.current = original;
+  }
+  const pending = context.deleteBookmark(bookmark, row);
+  context.current = { ...context.current, progressOffset: 50 };
+  context.answer(true);
+  await pending;
+  assert.deepEqual(calls, [[50, 24]]);
+  assert.equal(context.current.progressOffset, 50);
+  assert.equal(context.current.bookmarks.length, 0);
 });

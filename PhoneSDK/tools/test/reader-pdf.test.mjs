@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { deflateSync } from 'node:zlib';
-import { PDF_INDEX_VERSION, indexPersistentPdf, readPdfWindow, closePdfReader, pdfText }
+import { PDF_INDEX_VERSION, indexPersistentPdf, readPdfWindow, closePdfReader, pdfText, renderPdfCover }
   from '../../examples/novel-reader/reader-pdf.js';
 import { ReaderStorage, createDefaultMetadata } from '../../examples/novel-reader/reader-storage.js';
 
@@ -87,6 +87,36 @@ test('extracts real compressed multi-page PDF, persists page index and supports 
     await assert.rejects(()=>readPdfWindow(f.storage,f.file,index,-1,10),/cursor/);
   } finally {await closePdfReader();}
 });
+test('importing another PDF never replaces the active document, even on indexing failure', async () => {
+  const active = fixture(pdfFile(['Still reading.']));
+  try {
+    const index = await indexPersistentPdf(active.storage, active.file);
+    for (const text of ['New book.', '']) {
+      const other = fixture(pdfFile([text]));
+      other.file.fileId = 'e'.repeat(32);
+      const result = indexPersistentPdf(other.storage, other.file, undefined, { isolated: true });
+      if (text) assert.equal((await result).pdfPageCount, 1);
+      else await assert.rejects(result, /no extractable text/);
+      assert.equal((await readPdfWindow(active.storage, active.file, index, 0, 100)).text, 'Still reading.\n\n');
+      assert.equal(active.reads, 1);
+    }
+  } finally { await closePdfReader(); }
+});
+
+test('blank and plain text first pages keep the fallback without replacing the open PDF', async () => {
+  const active = fixture(pdfFile(['Still reading.']));
+  try {
+    const index = await indexPersistentPdf(active.storage, active.file);
+    for (const text of ['', 'Body text only']) {
+      const other = fixture(pdfFile([text, 'Another page.']));
+      const signal = new AbortController().signal;
+      assert.equal(await renderPdfCover(other.storage, other.file, {}, signal), false);
+    }
+    assert.equal((await readPdfWindow(active.storage, active.file, index, 0, 100)).text, 'Still reading.\n\n');
+    assert.equal(active.reads, 1);
+  } finally { await closePdfReader(); }
+});
+
 test('extracts Chinese using embedded ToUnicode mapping and never splits UTF-8 characters',async()=>{
   const f=fixture(pdfFile(['中文小说第一章','ABC0123'],true));
   try {

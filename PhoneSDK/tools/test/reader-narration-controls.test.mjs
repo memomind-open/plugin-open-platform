@@ -21,7 +21,8 @@ test('glasses exit stops audio before saving and ignores stale or duplicate exit
       subscriptionId:3,systemSynth:null,audioStartDialog:{open:false},outputHintTimer:0,saveTimer:0,
       narrator:{dispose(){calls.push('stop');}},edgeSpeech:{dispose(){calls.push('close audio');}},
       localeSync:{matches:token=>token===9,reset(){}},callRecovery:{cancel(){}},
-      glassesDirectory:{accept(){},close(){}},
+      glassesDirectory:{accept(){},close(){}},shelfCovers:{stop(){calls.push('stop covers');}},
+      stopBookMotion(){calls.push('stop motion');},
       document:{querySelectorAll:()=>[]},element:selector=>nodes[selector]??={},
       gm:{plugin:{async sendMessage(channel,data){assert.equal(channel,20050);calls.push([...data]);}},
         device:{async unsubscribeEvents(id){assert.equal(id,3);}},close(){calls.push('closed');}},
@@ -34,7 +35,7 @@ test('glasses exit stops audio before saving and ignores stale or duplicate exit
     assert.deepEqual(calls,[]);
     const token=session||9;
     await exit(token); await exit(token); context.eyeballCleanup();
-    assert.deepEqual(calls,['stop','close audio',[1,4,0,0,0,token],['save',session?42:11]]);
+    assert.deepEqual(calls,['stop motion','stop covers','stop','close audio',[1,4,0,0,0,token],['save',session?42:11]]);
     assert.equal(context.currentSession,0);
     assert.equal(context.autoStartSession,0);
     assert.equal(context.speechAllowed,false);
@@ -45,23 +46,86 @@ test('glasses exit stops audio before saving and ignores stale or duplicate exit
   }
 });
 
-test('TTS failure and startup timeout relinquish page turns; pause and stale callbacks do not', () => {
-  for (const cause of ['network','timeout','paused','stopped','unavailable']) {
-    let item, timeout, fallbacks=0;
+test('TTS hands back page turns only after the initial failure and three failed retries', () => {
+  for (const cause of ['network','timeout','throw','mid-playback','paused','stopped','unavailable']) {
+    let item, timeout, delay, fallbacks=0, reads=0, attempts=0;
+    const reports=[];
     const env={SpeechSynthesisUtterance:class {constructor(text){this.text=text;}},
-      setTimeout(fn){timeout=fn;return 1;},clearTimeout(){},
-      speechSynthesis:{speak(value){item=value;},cancel(){},pause(){},resume(){},getVoices:()=>[]}};
+      setTimeout(fn,ms){timeout=fn;delay=ms;return 1;},clearTimeout(){},
+      speechSynthesis:{speak(value){attempts++;item=value;if(cause==='throw')throw new Error('offline');},
+        cancel(){},pause(){},resume(){},getVoices:()=>[]}};
     if(cause==='unavailable') delete env.speechSynthesis;
-    const narrator=createNarrator(env);
-    narrator.start({next:()=>({text:'test',offset:0,endOffset:4}),onSpeechFailure(){fallbacks++;}});
-    const fail=item?.onerror;
-    if(cause==='paused') narrator.pause();
-    if(cause==='stopped') narrator.stop();
-    if(cause==='timeout') timeout();
-    fail?.({error:'network'});
-    fail?.({error:'late'});
+    const narrator=createNarrator(env,event=>reports.push(event));
+    narrator.start({next(){reads++;return {text:'test',offset:0,endOffset:4};},onSpeechFailure(){fallbacks++;}});
+    for(let i=0;i<=3;i++){
+      const fail=item?.onerror;
+      if(cause==='paused') narrator.pause();
+      if(cause==='stopped') narrator.stop();
+      if(cause==='mid-playback') item.onstart();
+      if(cause==='timeout') timeout();
+      fail?.({error:'network'});
+      fail?.({error:'late'});
+      if(cause==='paused'||cause==='stopped'||i===3) break;
+      assert.equal(fallbacks,0,cause);
+      assert.equal(narrator.state,'playing');
+      assert.equal(reports.at(-1).loading,true);
+      assert.equal(reports.at(-1).message,`Retrying narration (${i+1}/3)…`);
+      assert.equal(delay,[1000,2000,4000][i]);
+      timeout();
+    }
+    assert.equal(reads,cause==='unavailable'?0:1);
+    assert.equal(attempts,cause==='unavailable'?0:['paused','stopped'].includes(cause)?1:4);
     assert.equal(fallbacks,['paused','stopped'].includes(cause)?0:1,cause);
     assert.equal(narrator.state,cause==='paused'?'paused':'idle',cause);
+    narrator.dispose();
+  }
+});
+
+test('a successful retry resumes the last word and resets the budget only after the passage ends',()=>{
+  const spoken=[];
+  let timer, delay, reads=0;
+  const narrator=createNarrator({
+    SpeechSynthesisUtterance:class {constructor(text){this.text=text;}},
+    setTimeout(fn,ms){timer=fn;delay=ms;return 1;},clearTimeout(){},
+    speechSynthesis:{speak(item){spoken.push(item);},cancel(){},getVoices:()=>[]},
+  });
+  narrator.start({next:()=>reads++ ? {text:'third',offset:10,endOffset:15} : {text:'one second',offset:0,endOffset:10},
+    onSpeechFailure(){assert.fail('unexpected fallback');}});
+  spoken[0].onstart();
+  spoken[0].onboundary({charIndex:4});
+  const late=spoken[0].onend;
+  spoken[0].onerror({error:'network'});
+  timer();late();
+  assert.equal(spoken[1].text,'second');
+  spoken[1].onstart();spoken[1].onerror({error:'interrupted'});
+  assert.equal(delay,2000);
+  timer();spoken[2].onstart();spoken[2].onend();
+  assert.equal(spoken[3].text,'third');
+  spoken[3].onerror({error:'network'});
+  assert.equal(delay,1000);
+  assert.equal(reads,2);
+  narrator.dispose();
+});
+
+test('a scheduled retry cannot outlive pause, call, stop, replacement or disposal',()=>{
+  for(const action of ['pause','call','stop','replace','dispose']){
+    const spoken=[];
+    let timer;
+    const env={SpeechSynthesisUtterance:class {constructor(text){this.text=text;}},
+      setTimeout(fn){timer=fn;return 1;},clearTimeout(){timer=null;},
+      speechSynthesis:{speak(item){spoken.push(item);},cancel(){},getVoices:()=>[]}};
+    const narrator=createNarrator(env);
+    const source={next:()=>({text:'first',offset:0,endOffset:5}),onSpeechFailure(){assert.fail('unexpected fallback');}};
+    narrator.start(source);
+    spoken[0].onerror({error:'network'});
+    const stale=timer;
+    if(action==='call') createCallRecovery(env,()=>true,()=>assert.fail()).changed(true,7,narrator,null);
+    else if(action==='replace') narrator.start({...source,next:()=>({text:'other',offset:0,endOffset:5})});
+    else narrator[action]();
+    if(action!=='replace') assert.equal(timer,null);
+    if(action==='pause') narrator.resume();
+    stale();
+    assert.deepEqual(spoken.map(v=>v.text),action==='replace'?['first','other']:action==='pause'?['first','first']:['first']);
     narrator.dispose();
   }
 });
@@ -98,6 +162,37 @@ test('system TTS resumes only an interrupted session, never a manual pause, stop
   assert.equal(narrator.state,'idle');
 });
 
+test('system pause silences an engine with a no-op pause and discards queued speech', async () => {
+  const queue = [], spoken = [];
+  const synth = {
+    speak(item) { queue.push(item); spoken.push(item.text); },
+    pause() {}, resume() {}, cancel() { queue.length = 0; },
+  };
+  const narrator = createNarrator({
+    speechSynthesis: synth, SpeechSynthesisUtterance: class { constructor(text) { this.text = text; } },
+    setTimeout: () => 1, clearTimeout() {},
+  });
+  narrator.start({
+    audioPriority: true,
+    next: () => ({ text: 'first second', offset: 0, endOffset: 12 }),
+    prepareNext: async () => ({ text: 'third', offset: 12, endOffset: 17 }),
+    commitPrepared: () => assert.fail('cancelled audio advanced the book'),
+  });
+  queue[0].onstart();
+  queue[0].onboundary({ charIndex: 6 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(queue.length, 2);
+  const staleEnd = queue[0].onend, staleStart = queue[1].onstart;
+  toggleNarration(narrator, true);
+  assert.equal(queue.length, 0);
+  staleEnd(); staleStart();
+  assert.equal(narrator.state, 'paused');
+  assert.deepEqual(spoken, ['first second', 'third']);
+  toggleNarration(narrator, true);
+  assert.deepEqual(queue.map(item => item.text), ['second']);
+  narrator.dispose();
+});
+
 test('interrupted system voice ending during a call resumes at the last word without turning the page',async()=>{
   const spoken=[], positions=[];
   let finish;
@@ -107,8 +202,9 @@ test('interrupted system voice ending during a call resumes at the last word wit
   const recovery=createCallRecovery(env,()=>true,()=>assert.fail());
   narrator.start({next:()=>({text:'first second',offset:0,endOffset:12}),progress:(_,index)=>positions.push(index)});
   spoken[0].onstart();spoken[0].onboundary({charIndex:6});
+  const interruptedEnd = spoken[0].onend;
   recovery.changed(true,7,narrator,null);
-  spoken[0].onend();
+  interruptedEnd();
   assert.equal(narrator.state,'paused');assert.equal(positions.at(-1),6);
   recovery.changed(false,7,narrator,null);await finish();
   assert.equal(spoken[1].text,'second');
@@ -222,7 +318,7 @@ test('disabling the only enabled output changes neither playback nor saved setti
   let expire;
   const context={
     element:id=>nodes[id],t:text=>text,setTimeout(fn){expire=fn;},clearTimeout(){expire=undefined;},
-    autoNarration:true,glassesDisplay:true,speechEngine:'edge',current:null,currentSession:7,
+    autoNarration:true,glassesDisplay:true,speechEngine:'edge',current:null,currentSession:7,narrationSlides:undefined,
     displaySync:Promise.resolve(),connected:true,voiceDisposed:false,readerControl,encodeControl,READER_CHANNEL:1,
     gm:{plugin:{sendMessage:async(_,data)=>sent.push(data.at(-1))}},
     saveEngine(){saved.push([context.autoNarration,context.glassesDisplay]);},
@@ -272,19 +368,26 @@ test('protocol includes narration mode and explicit toggle; current speech previ
   const html=await readFile(new URL('index.html',base),'utf8');
   const js=await readFile(new URL('plugin.js',base),'utf8');
   assert.doesNotMatch(html,/id="narration-text"/);assert.doesNotMatch(js,/#narration-text/);
-  assert.match(html,/id="speech-loading"/);assert.match(html,/id="speech-pause"/);
+  assert.match(html,/id="speech-loading"/);assert.doesNotMatch(html,/id="speech-pause"/);
+  assert.match(html,/id="play-toggle"/);
+  assert.match(js,/playToggle\.addEventListener\('click',[\s\S]*?toggleNarration\(narrator, connected/);
   assert.match(js,/event\.action === readerAction\.toggleNarration/);
   assert.match(html,/id="speech-auto"/);assert.match(html,/id="glasses-display"/);
   assert.deepEqual([...encodeControl(7,readerControl.displayVisible,0)],[1,3,0,0,0,7,12,0,0]);
   assert.match(js,/saved\?\.value\?\.autoNarration !== false/);
   assert.match(html,/<option value="page" selected>/);
-  assert.match(html,/<option value="edge" selected>/);
+  assert.match(html,/<option value="system" selected>/);
+  assert.match(html,/<option value="edge">/);
+  assert.match(js,/let speechEngine = 'system';/);
+  assert.match(js,/let narrator = createNarrator\(globalThis, reportNarration\);/);
   assert.match(html,/id="speech-auto" type="checkbox" checked/);
   assert.match(js,/changeEngine\(saved\?\.value\?\.engine, false\)/);
   assert.match(js,/saved\?\.value\?\.glassesDisplay !== false/);
   assert.match(js,/const sending = openOnGlasses\(currentOffset, true\)/);
   assert.match(js,/if \(autoNarration && speechEngine === 'edge'\) edgeSpeech.unlock\(\)/);
-  assert.match(js,/element\('#speech-rate'\)\.addEventListener\('change', restartNarrationWithSettings\)/);
+  assert.match(html, /<select id="speech-rate">/);
+  assert.match(html, /<select id="page-interval">/);
+  assert.match(js,/speechRate\.addEventListener\('change', \(\) => \{\s*narrator\.setRate\(Number\(speechRate\.value\)\);\s*restartNarrationWithSettings\(\)/);
   assert.match(js,/function restartNarrationWithSettings\(\) \{[^}]*if \(narrator.state !== 'playing'\) return;[^}]*startNarration\(narrationOffset\)/);
   assert.match(js,/saveEngine\(\);\s+restartNarrationWithSettings\(\)/);
 });

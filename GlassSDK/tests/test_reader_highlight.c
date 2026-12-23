@@ -115,6 +115,46 @@ static gm_plugin_result_t capture_progress(gm_plugin_bt_channel_t channel, const
     return GM_PLUGIN_OK;
 }
 
+static void test_narration_turn(void)
+{
+    gm_plugin_host_api_t host = {.bt_send = t_send};
+    novel_reader_t s = {.ui=&t_ui, .host=&host, .libc=&t_libc, .session=7,
+        .viewport_width=580, .viewport_height=320, .connected=1, .total_bytes=40,
+        .reading_mode=MODE_PAGE, .narration_state=2, .active=1, .next_ready=1,
+        .page_start={0,20}, .page_end={20,40}, .page_lines={1,1},
+        .page_line_offset={{0},{20}}, .page_type={PAGE_TEXT,PAGE_TEXT}};
+    calculate_layout(&s);
+    uint8_t follow[14] = {1, COMMAND_FOLLOW, 0,0,0,7, 0,0,0,1, 0,0,0,20};
+    assert(receive_message(&s, follow, sizeof(follow)));
+    assert(visible_offset(&s) == 20 && s.history_count == 1);
+    assert(receive_message(&s, follow, sizeof(follow)) && s.history_count == 1);
+    uint8_t turn[11] = {1, COMMAND_TURN, 0,0,0,7, 0,0,0,2, CONTROL_PAGE_UP};
+    assert(!receive_message(&s, turn, sizeof(turn)-1));
+    turn[10] = CONTROL_LINE_UP;
+    assert(!receive_message(&s, turn, sizeof(turn)) && s.history_count == 1);
+    turn[10] = CONTROL_PAGE_UP;
+    unsigned replies = t_follow_acks;
+    assert(receive_message(&s, turn, sizeof(turn)));
+    assert(!s.active && s.waiting && !s.requested_offset && t_follow_acks == replies);
+    uint8_t window[31] = {1, COMMAND_WINDOW, 0,0,0,7, 0,0,0,0,1};
+    memcpy(window + 11, "abcdefghijklmnopqrst", 20);
+    assert(receive_message(&s, window, sizeof(window)));
+    assert(t_follow_acks == replies+1 && read_u32(t_follow_ack+6) == 2);
+    assert(visible_offset(&s) == 0 && !s.history_count && !s.playing && s.narration_state == 2);
+    window[9] = 20;
+    assert(receive_message(&s, window, sizeof(window)));
+    turn[9] = 3; turn[10] = CONTROL_PAGE_DOWN;
+    assert(receive_message(&s, turn, sizeof(turn)));
+    assert(read_u32(t_follow_ack+6) == 3 && read_u32(t_follow_ack+10) == 20);
+    assert(read_u32(t_follow_ack+14) == 40 && !s.playing && s.history_count == 1);
+    turn[9] = 4;
+    assert(receive_message(&s, turn, sizeof(turn)) && s.history_count == 1);
+    assert(visible_offset(&s) == 20 && read_u32(t_follow_ack+6) == 4);
+    s.reading_mode = MODE_SCROLL;
+    assert(!receive_message(&s, turn, sizeof(turn)));
+    puts("reader turns: speech history, delayed window, paused seek, last page and mode guard passed");
+}
+
 static void test_page_timer_after_speech_failure(void)
 {
     gm_plugin_host_api_t host = { .bt_send=capture_progress };
@@ -137,6 +177,13 @@ static void test_page_timer_after_speech_failure(void)
     on_loop(&s,1);
     assert(s.current_page==1);
     puts("reader fallback: pause holds and speech failure restores the configured page interval");
+}
+
+static uint32_t ten_byte_line(const char *s, const gm_plugin_lvgl_font_t *f,
+    gm_plugin_lvgl_coord_t ls, gm_plugin_lvgl_coord_t w, gm_plugin_lvgl_coord_t *used, gm_plugin_lvgl_text_flag_t flags)
+{
+    uint32_t n = t_next_line(s, f, ls, w, used, flags);
+    return n > 10U ? 10U : n;
 }
 
 static void test_scroll_after_narration(void)
@@ -180,6 +227,18 @@ static void test_scroll_after_narration(void)
     assert(visible_end(&s) == 130);
     s.scroll_y = 2 * s.line_height;
     assert(visible_end(&s) == 140);
+    gm_plugin_lvgl_api_t ui = t_ui;
+    ui.text_get_next_line = ten_byte_line;
+    s.ui = &ui;
+    s.history_count = 1;
+    s.history[0] = 80;
+    s.scroll_y = 0;
+    command[6] = CONTROL_LINE_UP;
+    assert(receive_message(&s, command, sizeof(command)));
+    assert(s.waiting && s.requested_offset == 80 && s.seek_last_line);
+    window[9] = 80;
+    assert(receive_message(&s, window, sizeof(window)));
+    assert(visible_offset(&s) == 90 && !s.seek_last_line);
     reset_private_data(&s);
     assert(!s.progress_range);
     puts("reader scroll: mode handoff, late idle, pause/resume, legacy and visible ranges passed");
@@ -383,14 +442,95 @@ static void test_contents(void)
     puts("reader contents: keys, wheel, pager, cache, busy cancel, timeout and chapter jump passed");
 }
 
+static uint8_t slide_reply[11];
+static gm_plugin_result_t slide_send(uint16_t channel, const void *data, uint32_t length)
+{
+    assert(channel == READER_EVENT_CHANNEL && length == sizeof(slide_reply));
+    memcpy(slide_reply, data, length);
+    return GM_PLUGIN_OK;
+}
+
+static void slide_label(gm_plugin_lvgl_obj_t *object, const char *text)
+{
+    assert(object);
+    t_reader_text = text;
+}
+
+static gm_plugin_lvgl_obj_t *slide_image(gm_plugin_lvgl_obj_t *parent, const gm_plugin_lvgl_image_dsc_t *frame)
+{
+    assert(frame->format == GM_PLUGIN_LVGL_IMAGE_INDEXED_4BIT);
+    assert(frame->width == 384 && frame->height == 224 && frame->data_size == 43072);
+    assert(frame->data == slide_data && slide_data[3] == 255 && slide_data[60] == 255);
+    for (unsigned i = 0; i < 6; ++i) assert(slide_data[64 + i * 7168] == i + 1);
+    return t_create(parent);
+}
+
+static void test_narration_slides(void)
+{
+    gm_plugin_host_api_t host = {.bt_send = slide_send};
+    gm_plugin_lvgl_api_t ui = t_ui;
+    ui.label_set_text = slide_label;
+    ui.image_create = slide_image;
+    novel_reader_t s = {.ui = &ui, .host = &host, .libc = &t_libc, .session = 7,
+        .connected = 1, .narration_state = 1, .reading_mode = MODE_PAGE,
+        .slide_panel = (void *)&t_child, .display_width = 600, .display_height = 350};
+    static uint8_t msg[11 + SLIDE_PART_BYTES] = {1, COMMAND_SLIDE, 0,0,0,7, 0,0,0,11};
+    s.page_start[0] = 41;
+    msg[5] = 6;
+    assert(!receive_message(&s, msg, sizeof(msg)));
+    msg[5] = 7;
+    for (int language = 0; language < 2; ++language) {
+        s.chinese = language;
+        msg[10] = 1;
+        assert(!receive_message(&s, msg, sizeof(msg)));
+        for (unsigned part = 0; part < 6; ++part) {
+            msg[10] = SLIDE_SHOW;
+            assert(!receive_message(&s, msg, 11));
+            msg[10] = (uint8_t)part;
+            memset(msg + 11, part + 1, SLIDE_PART_BYTES);
+            assert(receive_message(&s, msg, sizeof(msg)));
+            assert(slide_reply[1] == EVENT_SLIDE && !memcmp(msg+2, slide_reply+2, 9));
+        }
+        msg[10] = SLIDE_SHOW;
+        assert(receive_message(&s, msg, 11) && slide_reply[10] == SLIDE_SHOW);
+        assert(!strcmp(t_reader_text, language ? "即将显示插图" : "Illustration coming up"));
+        slide_tick(&s, 999);
+        assert(!s.slide_visible);
+        slide_tick(&s, 1);
+        assert(s.slide_visible && s.slide_ms == 5000);
+        slide_tick(&s, 4999);
+        assert(s.slide_visible && slide_reply[10] == SLIDE_SHOW);
+        slide_tick(&s, 1);
+        assert(!s.slide_token && !s.slide_visible && slide_reply[10] == SLIDE_CANCEL);
+        assert(!slide_data[64] && s.page_start[0] == 41);
+    }
+    msg[10] = 0;
+    assert(receive_message(&s, msg, sizeof(msg)));
+    msg[10] = SLIDE_CANCEL; msg[9] = 8;
+    assert(!receive_message(&s, msg, 11) && s.slide_token == 11);
+    msg[9] = 11;
+    assert(receive_message(&s, msg, 11) && !s.slide_token);
+    msg[10] = 0;
+    s.narration_state = 2;
+    assert(!receive_message(&s, msg, sizeof(msg)));
+    s.narration_state = 1;
+    assert(receive_message(&s, msg, sizeof(msg)));
+    s.display_hidden = true;
+    slide_tick(&s, 1);
+    assert(!s.slide_token);
+    puts("reader slides: sequencing, bilingual notice, five-second exposure, cancellation and cleanup passed");
+}
+
 int main(void)
 {
     assert(existing_reader_tests()==0);
+    test_narration_slides();
     test_exit_panel();
     test_contents();
     test_exit();
     test_header_notices();
     test_scroll_after_narration();
+    test_narration_turn();
     test_page_timer_after_speech_failure();
     gm_plugin_lvgl_api_t ui=t_ui;
     ui.label_set_selection_start=selection_start;ui.label_set_selection_end=selection_end;

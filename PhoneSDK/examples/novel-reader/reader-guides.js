@@ -6,14 +6,15 @@ export const GUIDES = [
 　　先连接眼镜，再打开 Smart Reader。确认页面显示眼镜已连接，就可以开始阅读。
 
 第二章 导入和阅读
-　　点击导入，选择手机上的 TXT、EPUB 或带文字层的 PDF 文件。在书库中打开文件，点击发送到眼镜，即可在眼镜上阅读。
+　　点击导入，选择手机上的 TXT、EPUB 或带文字层的 PDF 文件。在书架中打开文件，点击发送到眼镜，即可在眼镜上阅读。
+请保留书籍原文件。卸载 MemoMind 应用或清除应用数据后，需要重新导入书架中的书籍。
 根据阅读习惯调整字体大小，选择滚动或翻页模式。想边听边看时，请使用翻页模式，眼镜上的文字会跟随朗读自动翻页。
 
 第三章 朗读设置
 　　选择翻页模式，开启自动朗读，或点击“从当前位置朗读”开始听书。
 手机和眼镜会突出显示当前朗读的句子；部分语音的跟随位置为估算。
 可选择系统语音或在线语音，调整角色和语速；在线语音需要网络连接。
-点击暂停或继续控制播放，点击停止结束朗读。也可以单击眼镜主按键暂停或继续。
+点击正文下方的中间按钮暂停或继续朗读，也可以单击眼镜主按键。在手机上翻页时，朗读会从新页开始；如果已暂停，翻页后仍保持暂停。点击“停止朗读”即可结束听书。
 只想听书时，可关闭眼镜显示，声音仍会继续播放。
 
 第四章 眼镜按键
@@ -26,7 +27,7 @@ export const GUIDES = [
 如果配件和宿主支持方向键、滚轮或翻页键：上键、向上滚动向上移动一行，在当前页顶部时返回上一页；下键、向下滚动向下移动一行；上一页、下一页键按页移动。
 左键、右键：请求手机跳到上一个、下一个目录条目。
 返回键、主页键：立即退出。只有宿主实际映射并上报的配件按键才会生效，普通头动不会触发这些操作。
-手动改变阅读位置会停止当前朗读；需要时点击“从当前位置朗读”重新开始。
+使用配件按键改变阅读位置可能会停止朗读，需要时点击“从当前位置朗读”重新开始。
 
 第五章 使用提示
 　　通过目录可以快速跳转章节，添加书签可以标记想再读的位置，不需要的书签可随时删除。书籍和阅读进度会保存在书库中，方便下次接着读。
@@ -40,13 +41,14 @@ Chapter 1 Getting started
 
 Chapter 2 Import and read
 　　Tap Import and choose a TXT, EPUB or text-based PDF file on your phone. Open the file in your library and tap Send to Glasses to read it on your glasses.
+Keep the original book files. If you uninstall MemoMind or clear its app data, you will need to import your books again.
 Adjust the font size and choose Scroll or Page Turn mode to suit your reading style. To listen and read together, use Page Turn mode. The text on your glasses turns pages automatically as the narration progresses.
 
 Chapter 3 Narration settings
 　　Choose Page Turn mode, then enable automatic narration or tap Read from Current Position to start listening.
 Your phone and glasses highlight the current spoken sentence; position tracking is approximate for some voices.
 Choose system or online speech and adjust the voice and speed. Online speech requires an internet connection.
-Tap Pause or Continue to control playback, and Stop to end narration. You can also single-click the glasses primary button to pause or continue.
+Use the center button below the text or single-click the glasses primary button to pause or resume. Turning a page on your phone starts narration from the new page if it was playing, or keeps it paused. Tap Stop Speech to end narration.
 To listen without text on your glasses, turn off glasses display. Audio will continue.
 
 Chapter 4 Glasses buttons
@@ -59,7 +61,7 @@ Primary long press: keep holding after the exit countdown appears to exit when i
 When supported by the accessory and host mapping, Up / Scroll Up moves up one line, or returns to the previous page at the top; Down / Scroll Down moves down one line. Page Up / Page Down moves one page.
 Left / Right requests the previous / next contents entry from the phone.
 Back / Home exits immediately. Accessory controls work only when mapped and delivered by the host. Ordinary head movement does not trigger these actions.
-Changing the reading position manually stops current narration. Tap Read from Current Position to start again if needed.
+Moving with accessory buttons may stop narration. Tap Read from Current Position to start again if needed.
 
 Chapter 5 Tips
 　　Use the contents list to jump to a chapter. Add bookmarks to mark places you want to revisit, and delete them when no longer needed. Your books and reading progress are saved in the library for next time.

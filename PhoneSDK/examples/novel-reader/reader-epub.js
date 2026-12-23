@@ -17,9 +17,7 @@ const sectionCache = new Map();
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder('utf-8', { fatal: true });
 
-export async function indexPersistentEpub(storage, file, onProgress = () => {}) {
-  requirePersistentFile(storage, file);
-  const archive = await getArchive(storage, file);
+async function readPackage(archive) {
   const mimetype = textDecoder.decode(await archive.read('mimetype', 128)).trim();
   if (mimetype !== 'application/epub+zip') throw new Error('The selected file is not a valid EPUB');
 
@@ -52,6 +50,45 @@ export async function indexPersistentEpub(storage, file, onProgress = () => {}) 
     });
   }
   await checkEncryption(archive, manifest);
+  return { packageRoot, packageDirectory, manifest };
+}
+
+// A cover may be absent from the reading order, or be an XHTML/SVG wrapper.
+// Read only local archive members; never render the publisher's markup as HTML.
+export async function readEpubCover(storage, file) {
+  requirePersistentFile(storage, file);
+  const archive = await ZipArchive.open(storage, file);
+  const { packageRoot, packageDirectory, manifest } = await readPackage(archive);
+  const items = [...manifest.values()];
+  const meta = descendants(packageRoot, 'meta').find(node => attribute(node, 'name').toLowerCase() === 'cover');
+  const reference = descendants(packageRoot, 'reference').find(node => attribute(node, 'type').toLowerCase() === 'cover');
+  const candidates = [
+    items.find(item => item.properties.includes('cover-image')),
+    manifest.get(attribute(meta, 'content')),
+    findManifestByPath(manifest, archivePath(packageDirectory, attribute(reference, 'href'))),
+    ...items.filter(item => /^(?:cover|cover[-_]?image)$/iu.test(item.id) ||
+      /(?:^|\/)cover\.(?:jpe?g|png|webp|x?html|svg)$/iu.test(item.path)),
+  ];
+  for (const item of new Set(candidates)) {
+    if (!item || !archive.has(item.path)) continue;
+    let image = item;
+    if (isXhtml(item.mediaType) || item.mediaType === 'image/svg+xml') {
+      const root = parseXml(textDecoder.decode(await archive.read(item.path, MAX_DIRECTORY_BYTES)));
+      const node = descendants(root, 'img')[0] ?? descendants(root, 'image')[0];
+      const href = attribute(node, 'src') || attribute(node, 'href');
+      if (href) image = findManifestByPath(manifest, archivePath(directoryOf(item.path), href));
+    }
+    if (!image || !archive.has(image.path) ||
+        !/^image\/(?:jpeg|png|gif|webp|avif|svg\+xml)$/u.test(image.mediaType)) continue;
+    return new Blob([await archive.read(image.path, MAX_IMAGE_BYTES)], { type: image.mediaType });
+  }
+  return null;
+}
+
+export async function indexPersistentEpub(storage, file, onProgress = () => {}) {
+  requirePersistentFile(storage, file);
+  const archive = await getArchive(storage, file);
+  const { packageRoot, packageDirectory, manifest } = await readPackage(archive);
   const spineElement = descendants(packageRoot, 'spine')[0];
   const spine = childElements(spineElement, 'itemref')
     .filter((item) => attribute(item, 'linear') !== 'no')

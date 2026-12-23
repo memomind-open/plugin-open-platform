@@ -1,5 +1,32 @@
 # Smart Reader
 
+## Narrated page turns (v34 / phone 0.4.64 / gm.novel-reader 1.15)
+
+Command 15 contains version 1, command, session and request ID (big-endian
+uint32 each), and a direction byte (5 previous, 6 next). The glasses use
+their layout and page history and return FOLLOW_READY (event 6) with that
+request ID and the actual byte range, after any required window arrives.
+At a boundary the same page is acknowledged. The phone preserves paused
+speech and only restarts active narration after a matching reply. Normal
+page and line controls continue to use command 3.
+
+## Narrated illustrations (v33 / phone 0.4.61 / gm.novel-reader 1.14)
+
+The phone stages one 384 × 224 GRAY_4 EPUB illustration in page mode. The
+glasses preserve the current text page underneath an LVGL 1.1 overlay.
+After the preceding speech ends, show a localized one-second notice, then
+the image for five seconds. Closing the overlay releases the phone's speech
+queue. Pause, a hidden display, calls, contents, exit or disconnect clear it.
+Ordinary reading still uses full-screen image commands 6 and 7.
+
+Command 14: version byte 1, command byte, session and transfer token (both
+nonzero big-endian uint32), part byte, optional pixels. Parts 0–5 carry 7168
+bytes each in order, high nibble first. Part 6 requests display only after
+all parts; part 7 cancels. Event 11 echoes the same header without pixels
+for each accepted part and notice start. Part 7 reports dismissal. The phone
+waits at most three seconds for a pending transfer at the speech boundary,
+three seconds for notice acceptance, and seven seconds for dismissal.
+
 ## Contents (v32 / phone 0.4.54 / gm.novel-reader 1.13)
 
 The five-row menu uses an arrow for selection, a dot for the current chapter

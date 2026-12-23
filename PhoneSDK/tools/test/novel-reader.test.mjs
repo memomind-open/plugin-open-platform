@@ -28,6 +28,7 @@ import {
   EPUB_INDEX_VERSION,
   imageMarkerAt,
   indexPersistentEpub,
+  readEpubCover,
   readEpubImage,
   readEpubWindow,
 } from '../../examples/novel-reader/reader-epub.js';
@@ -158,6 +159,32 @@ test('indexes a reflowable EPUB and exposes its illustration as a logical page',
   assert.match(window.text, /After image\./u);
   assert.deepEqual(imageMarkerAt(window.bytes, markerOffset), { imageId: 1, length: 17 });
   assert.deepEqual((await readEpubImage(storage, file, index, 1)).bytes, imageBytes);
+  assert.equal(await readEpubCover(storage, file), null, 'body illustrations are not covers');
+});
+
+test('shelf reads EPUB 3, EPUB 2 and wrapped covers outside the reading order', async () => {
+  for (const kind of ['epub3', 'epub2', 'wrapper', 'missing']) {
+    const encode = text => new TextEncoder().encode(text);
+    const meta = kind === 'epub2' ? '<meta name="cover" content="front"/>' : '';
+    const properties = kind === 'epub3' ? 'properties="cover-image"' : '';
+    const guide = kind === 'wrapper' ? '<guide><reference type="cover" href="pages/front.xhtml#start"/></guide>' : '';
+    const bytes = createStoredZip(new Map([
+      ['mimetype', encode('application/epub+zip')],
+      ['META-INF/container.xml', encode('<container><rootfile full-path="OEBPS/book.opf"/></container>')],
+      ['OEBPS/book.opf', encode(`<package><metadata>${meta}</metadata><manifest>
+        <item id="front" href="art/front%20image.png" media-type="image/png" ${properties}/>
+        <item id="page" href="pages/front.xhtml" media-type="application/xhtml+xml"/>
+        </manifest>${guide}</package>`)],
+      ['OEBPS/pages/front.xhtml', encode('<svg><image xlink:href="../art/front%20image.png"/></svg>')],
+      ['OEBPS/art/front image.png', encode('art bytes')],
+    ]));
+    const cover = await readEpubCover(memoryFileStorage(bytes), { fileId: kind, size: bytes.length });
+    if (kind === 'missing') assert.equal(cover, null);
+    else {
+      assert.equal(cover.type, 'image/png');
+      assert.equal(await cover.text(), 'art bytes');
+    }
+  }
 });
 
 test('reads plaintext EPUB chapters when only embedded fonts are obfuscated', async () => {
@@ -442,11 +469,13 @@ test('deletes one bookmark and persists the remaining reading metadata', async (
   await assert.rejects(() => reader.deleteBookmark(updated, -1), /bookmark offset/u);
 });
 
-test('progress and narrated pages update the chapter on its first visible screen without moving bookmarks', async () => {
+test('phone and glasses use the first visible chapter across page turns, scrolling and narration', async () => {
   const js = await readFile(new URL('../../examples/novel-reader/plugin.js', import.meta.url), 'utf8');
   const sent = [], headers = [];
   const context = {
     current: { textBytes: 400 }, currentSession: 7, currentOffset: 0, visibleEnd: undefined,
+    decoder: new TextDecoder(),
+    findCachedWindow: () => ({ byteOffset: 40, bytes: new TextEncoder().encode('a'.repeat(58) + '\n\n' + 'b'.repeat(300)) }),
     currentChapters: [0, 100, 200].map(byteOffset => ({ byteOffset, title: String(byteOffset) })),
     chapterIndexAt, encodeChapter, glassesChapterTitle: '', chapterSync: Promise.resolve(), READER_CHANNEL: 20050,
     gm: { plugin: { async sendMessage(channel, data) {
@@ -463,11 +492,17 @@ test('progress and narrated pages update the chapter on its first visible screen
   await context.applyReaderPosition(progress.offset, progress.endOffset, progress.playing);
   await context.applyReaderPosition(42, 101, true);
   assert.equal(context.currentOffset, 42);
+  await context.applyReaderPosition(42, 250, false);
+  assert.deepEqual(sent, ['0'], 'later chapters must not take over a mixed page');
+  await context.applyReaderPosition(98, 180, true);
+  assert.equal(context.currentOffset, 98, 'leading blank lines do not move the saved cursor');
+  assert.equal(sent.at(-1), '100');
+  await context.applyReaderPosition(100, 210, false);
   await context.applyReaderPosition(101, 200, false);
   await context.applyReaderPosition(200, 260, false);
   await context.applyReaderPosition(42, 100, false);
   await context.applyReaderPosition(101, undefined, false);
-  assert.deepEqual(headers, ['0', '100', '100', '200', '0', '100']);
+  assert.deepEqual(headers, ['0', '0', '0', '100', '100', '100', '200', '0', '100']);
   assert.deepEqual(sent, ['0', '100', '200', '0', '100']);
   await Promise.all([context.applyReaderPosition(200, 260, false), context.applyReaderPosition(42, 100, false)]);
   assert.equal(sent.at(-1), '0');
