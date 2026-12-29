@@ -67,6 +67,17 @@ as `Host`, `Upgrade` and `Sec-WebSocket-*`.
 Storage is private to the plugin ID. Use it for small JSON-serializable state,
 not source file content.
 
+**Each Bridge request is limited to 128 KiB (131,072 bytes).** The host counts
+the UTF-8 bytes of the complete JSON request, not just the stored value. For
+`gm.storage.set(key, value)`, the key, JSON escaping, method name, request ID,
+session token and other request fields all count. This is a per-request limit,
+not the plugin's total storage quota.
+
+The App host rejects oversized requests with `PAYLOAD_TOO_LARGE`. Browser
+Studio may instead report `INVALID_REQUEST` (`Bridge request fields are invalid`).
+If a write fails only with larger values, check the serialized size and
+[split the value across multiple keys](developer-guide.md#chunked-storage).
+
 ## User-selected files
 
 Plugins declaring `files.user-selected` can import and reopen user-selected

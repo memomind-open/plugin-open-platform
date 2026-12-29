@@ -1,4 +1,5 @@
-import { startSynthesis, VOICES } from './edge-direct.js';
+import { startSynthesis } from './edge-direct.js';
+import { chooseVoice } from './reader-voices.js';
 import { EDGE_VOICES } from './edge-voices.js';
 
 // Map service word timings to original UTF-16 text, including repeated words.
@@ -168,7 +169,7 @@ export function createEdgeSpeech(env = globalThis, synthesize = startSynthesis) 
       }
       pump();
       entry.job = synthesize({ network, text: item.text, voice: item.voice?.name ||
-        (item.lang.startsWith('zh') ? VOICES[0] : VOICES[2]), rate: item.rate,
+        chooseVoice(voices, '', item.lang || 'en-US')?.name, rate: item.rate,
         log(type, detail) {
           if (entry.cancelled || disposed) return;
           if (type === 'WS_ERROR') {

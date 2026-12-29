@@ -6,7 +6,8 @@ import { createEdgeSpeech } from './reader-edge-speech.js';
 import { createContinuousNarrationSource, createAudioFollower } from './reader-continuous.js';
 import { createFollowSync } from './reader-follow.js';
 import { translate as t, language, localizeStatic, createLocaleSync } from './reader-i18n.js';
-import { availableVoices, voiceKey, validVoicePreference } from './reader-voices.js';
+import { availableVoices, voiceKey, validVoicePreference, restoreVoiceChoices } from './reader-voices.js';
+import { createBookLanguageDetector, LANGUAGE_VERSION, SPEECH_LOCALES } from './reader-language.js';
 import {
   DEFAULT_SCROLL_SPEED,
   SCROLL_SPEED_PROFILE_VERSION,
@@ -200,7 +201,7 @@ function tryAutoNarration() {
   }
 }
 let glassesDisplay = true, displaySync = Promise.resolve();
-const engineVoices = { system: '', edge: '' };
+const engineVoices = { system: restoreVoiceChoices(), edge: restoreVoiceChoices() };
 const ENGINE_STORAGE_KEY = 'novel-reader.tts-engines.v1';
 let dialogKind = 'directory';
 let directoryIndex = -1;
@@ -358,19 +359,21 @@ audioStartDialog.addEventListener('cancel', event => {
 });
 
 function changeEngine(engine, remember = true) {
-  if (remember) engineVoices[speechEngine] = voicePreference;
   narrator.dispose();
   speechEngine = engine === 'edge' ? 'edge' : 'system';
   voiceSynth = speechEngine === 'edge' ? edgeSpeech.env.speechSynthesis : systemSynth;
-  voicePreference = engineVoices[speechEngine];
   narrator = createNarrator(speechEngine === 'edge' ? edgeSpeech.env : globalThis, reportNarration);
-  narrator.setVoice(voicePreference);
   narrator.setRate(Number(speechRate.value));
   element('#speech-engine').value = speechEngine;
+  applyBookVoice();
+  if (remember) saveEngine();
+}
+function applyBookVoice() {
+  voicePreference = engineVoices[speechEngine][current?.speechLanguage || 'all'] ?? '';
+  narrator.setVoice(voicePreference);
   renderVoices();
 }
 function saveEngine() {
-  engineVoices[speechEngine] = voicePreference;
   const value = { engine: speechEngine, voices: { ...engineVoices }, autoNarration, glassesDisplay, showIllustrations };
   voiceSave = voiceSave.then(() => gm.storage.set(ENGINE_STORAGE_KEY, value))
     .catch(error => { if (!voiceDisposed) setStatus(`Could not save the selected voice: ${error.message}`, true); });
@@ -378,7 +381,6 @@ function saveEngine() {
 element('#speech-engine').addEventListener('change', event => {
   changeEngine(event.target.value);
   narrator.refresh();
-  saveEngine();
 });
 element('#speech-images').addEventListener('change', event => {
   showIllustrations = event.target.checked;
@@ -444,7 +446,7 @@ element('#glasses-display').addEventListener('change', event => {
 function renderVoices() {
   if (voiceDisposed) return;
   const select = element('#speech-voice');
-  const voices = availableVoices(voiceSynth);
+  const voices = availableVoices(voiceSynth, current?.speechLanguage);
   const option = (value, label) => {
     const node = document.createElement('option'); node.value = value; node.textContent = label; return node;
   };
@@ -469,6 +471,9 @@ systemSynth?.addEventListener?.('voiceschanged', renderVoices);
 element('#speech-voice').addEventListener('focus', renderVoices);
 element('#speech-voice').addEventListener('change', event => {
   voicePreference = validVoicePreference(event.target.value);
+  engineVoices[speechEngine] = {
+    ...engineVoices[speechEngine], [current?.speechLanguage || 'all']: voicePreference,
+  };
   narrator.setVoice(voicePreference);
   renderVoices();
   saveEngine();
@@ -479,15 +484,15 @@ async function restoreVoice() {
   try {
     const result = await waitWithTimeout(gm.storage.get(VOICE_STORAGE_KEY), 4000, 'Storage timed out');
     if (voiceDisposed) return;
-    engineVoices.system = validVoicePreference(result?.value);
+    engineVoices.system = restoreVoiceChoices(result?.value);
     const saved = await waitWithTimeout(gm.storage.get(ENGINE_STORAGE_KEY), 4000, 'Storage timed out');
     if (voiceDisposed) return;
     autoNarration = saved?.value?.autoNarration !== false;
     showIllustrations = saved?.value?.showIllustrations !== false;
     glassesDisplay = saved?.value?.glassesDisplay !== false || !autoNarration;
     if (saved?.value?.voices) {
-      engineVoices.system = validVoicePreference(saved.value.voices.system);
-      engineVoices.edge = validVoicePreference(saved.value.voices.edge);
+      engineVoices.system = restoreVoiceChoices(saved.value.voices.system);
+      engineVoices.edge = restoreVoiceChoices(saved.value.voices.edge);
     }
     changeEngine(saved?.value?.engine, false);
     if (!autoNarration && saved?.value?.glassesDisplay === false) saveEngine();
@@ -579,7 +584,7 @@ function prepareNarration(startOffset, paused, freshOutput = false, confirmedPag
       setStatus(approximate ? 'Audio priority: estimated page tracking (voice provides no position).' : 'Audio priority: following voice position.');
     }
     follower.update(Math.min(offset, book.textBytes - 1));
-  }, offset => follower.initialize(offset, confirmedPage), { fastStart: speechEngine === 'edge', slides });
+  }, offset => follower.initialize(offset, confirmedPage), { fastStart: speechEngine === 'edge', slides, speechLanguage: book.speechLanguage });
   const follower = createAudioFollower(async offset => {
     if (!connected || !bridgeReady || !currentSession) throw new Error('Connect the glasses and open the book first');
     if (session !== currentSession || !narrator.owns(source) || current?.readingMode !== 'page')
@@ -839,7 +844,7 @@ async function prepareBook(fileId, { reportIndex, forImport = false }) {
       : format === 'epub'
       ? await indexPersistentEpub(database, loaded.file, reportProgress)
       : await indexPersistentNovel(database, loaded.file, selectedEncoding, reportProgress);
-    novelIndex = { ...novelIndex, ...result };
+    novelIndex = { ...novelIndex, ...result, speechLanguageVersion: LANGUAGE_VERSION };
   }
   const migratedSpeed = migrateScrollSpeed(
     loaded.meta.speed ?? 8,
@@ -889,8 +894,17 @@ async function openBook(fileId, { readGuide = false, reportIndex = setStatus, co
   ensureScrollDisplay();
   currentOffset = cursor.offset;
   visibleEnd = undefined;
-  await loadWindow(cursor.sourceOffset, cursor.windowOffset);
-  if (voiceDisposed) return;
+  const first = await loadWindow(cursor.sourceOffset, cursor.windowOffset);
+  if (voiceDisposed || current?.fileId !== fileId) return;
+  // Use the already decoded window for books indexed before language detection.
+  if (current.speechLanguageVersion !== LANGUAGE_VERSION ||
+      (current.speechLanguage !== '' && !Object.hasOwn(SPEECH_LOCALES, current.speechLanguage))) {
+    const detector = createBookLanguageDetector();
+    detector.add(first.text);
+    current.speechLanguage = detector.result();
+    current.speechLanguageVersion = LANGUAGE_VERSION;
+  }
+  applyBookVoice();
   playing = current.playing !== false;
   const index = books.findIndex((book) => book.fileId === fileId);
   if (index >= 0) books[index] = current;

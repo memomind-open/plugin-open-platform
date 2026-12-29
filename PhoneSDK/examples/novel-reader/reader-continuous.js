@@ -48,7 +48,7 @@ export function continuousSegment(raw, offset, final, { min = 800, max = 1200, f
     images: images.filter(image => image.offset < offset + bytes) };
 }
 
-export function createContinuousNarrationSource(initial, start, total, loadNext, onPosition, initialize = async () => {}, { fastStart = false, slides } = {}) {
+export function createContinuousNarrationSource(initial, start, total, loadNext, onPosition, initialize = async () => {}, { fastStart = false, slides, speechLanguage } = {}) {
   let windows = [initial], cursor = start, closed = false, preparation, initialized = false, segments = 0;
   let illustration;
   const check = () => { if (closed) throw new Error('Reading interrupted'); };
@@ -94,6 +94,7 @@ export function createContinuousNarrationSource(initial, start, total, loadNext,
   }
   return {
     audioPriority: true,
+    speechLanguage,
     async next({ bufferDuringSlide = false } = {}) {
       if (!initialized) { await initialize(start); check(); initialized = true; }
       if (preparation) await preparation.catch(() => {});

@@ -230,6 +230,25 @@ await gm.storage.clear();
 Store only JSON-serializable values, not DOM objects, functions, or cyclic
 references.
 
+### Chunked storage
+
+The [128 KiB Bridge limit](api-reference.md#storage) applies to each complete
+request. To estimate the size of the parameters for one `gm.storage.set` call,
+use `new TextEncoder().encode(JSON.stringify({ key, value })).byteLength`.
+Leave room for the other request fields. Do not split by a fixed character
+count: UTF-8 encoding and JSON escaping can change the byte count.
+
+For larger plugin state, split the data into smaller parts. For example:
+
+1. Write each part under a separate key with a new revision and a sequence
+   number, such as `notes:v2:0` and `notes:v2:1`.
+2. Only after all writes succeed, update a small index such as `notes:index`
+   with the revision and part count. If a write fails, keep the previous index.
+3. Read the index first, then load the parts in order. Verify that all parts
+   are present before reassembling the value.
+
+### User-selected files
+
 For larger user-selected content, declare `files.user-selected` and keep the
 source file in App-managed private storage:
 

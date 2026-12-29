@@ -13,11 +13,11 @@ import { webcrypto } from 'node:crypto';
 import { EDGE_VOICES } from '../../examples/novel-reader/edge-voices.js';
 import { chooseVoice } from '../../examples/novel-reader/reader-voices.js';
 
-test('expanded catalog preserves identities/defaults and accepts all 44 roles',()=>{
+test('expanded catalog preserves identities/defaults and accepts all 158 roles with their locales',()=>{
   const f=fixture();
   const voices=f.adapter.env.speechSynthesis.getVoices();
-  assert.equal(voices.length,44);
-  assert.equal(new Set(voices.map(v=>v.name)).size,44);
+  assert.equal(voices.length,158);
+  assert.equal(new Set(voices.map(v=>v.name)).size,158);
   assert.equal(voices.filter(v=>v.lang.startsWith('zh')).length,14);
   assert.equal(voices.filter(v=>v.lang.startsWith('en')).length,30);
   assert.equal(chooseVoice(voices,'','zh-CN').name,'zh-CN-XiaoxiaoNeural');
@@ -28,6 +28,7 @@ test('expanded catalog preserves identities/defaults and accepts all 44 roles',(
     assert.ok(['Male','Female'].includes(voice.gender));
     assert.ok(voice.name.startsWith(voice.lang+'-'));
     assert.ok(requestMessages('Hello 你好',voice.name,'test')[1].includes(voice.name));
+    assert.ok(requestMessages('Hello 你好',voice.name,'test')[1].includes("xml:lang='" + voice.lang + "'"));
     assert.equal(chooseVoice(voices,voiceKey({...voice,voiceURI:`edge:${voice.name}`,localService:false}),'en-US').name,voice.name);
   }
   f.adapter.dispose();
@@ -182,6 +183,7 @@ test('voice and rate changes only submit book text to Edge during active playbac
     narrator, speechAllowed: true, connected: true, bridgeReady: true, document: { hidden: false },
     current: { readingMode: 'page' }, currentOffset: 20, narrationOffset: 42, autoStartSession: 0,
     audioPromptDecision: 'declined', autoNarration: false, voicePreference: '', validVoicePreference,
+    speechEngine: 'edge', engineVoices: { edge: {} },
     element: id => ({ addEventListener: (type, fn) => listeners.set(id + ':' + type, fn) }),
     renderVoices() {}, saveEngine() {},
     startNarration(offset) {

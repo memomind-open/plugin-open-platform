@@ -1,4 +1,5 @@
 import { trimWindowEnd } from './reader-core.js';
+import { createBookLanguageDetector } from './reader-language.js';
 
 export const EPUB_INDEX_VERSION = 1;
 export const EPUB_IMAGE_MARKER_PREFIX = '\x1eGMIMG:';
@@ -100,6 +101,7 @@ export async function indexPersistentEpub(storage, file, onProgress = () => {}) 
   const imageByPath = new Map();
   const epubImages = [];
   const epubSections = [];
+  const language = createBookLanguageDetector();
   const chapters = [];
   let byteOffset = 0;
   for (let index = 0; index < spine.length; index += 1) {
@@ -108,6 +110,7 @@ export async function indexPersistentEpub(storage, file, onProgress = () => {}) 
     const document = parseXml(source);
     const extracted = extractDocument(document, item.path, manifest, imageByPath, epubImages);
     if (!extracted.text) continue;
+    language.add(extracted.text);
     const bytes = textEncoder.encode(`${extracted.text.trim()}\n\n`);
     const title = navigation.get(item.path) || extracted.title || `Section ${index + 1}`;
     epubSections.push({
@@ -123,6 +126,7 @@ export async function indexPersistentEpub(storage, file, onProgress = () => {}) 
   if (byteOffset === 0 || epubSections.length === 0) throw new Error('EPUB has no readable content');
   return {
     indexVersion: EPUB_INDEX_VERSION,
+    speechLanguage: language.result(),
     format: 'epub',
     encoding: 'utf-8',
     textBytes: byteOffset,

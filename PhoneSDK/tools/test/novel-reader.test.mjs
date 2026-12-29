@@ -149,6 +149,7 @@ test('indexes a reflowable EPUB and exposes its illustration as a logical page',
   assert.equal(index.indexVersion, EPUB_INDEX_VERSION);
   assert.equal(index.format, 'epub');
   assert.equal(index.epubTitle, 'Illustrated Demo');
+  assert.equal(index.speechLanguage, 'en');
   assert.deepEqual(index.chapters.map(({ title }) => title), ['Demo Chapter']);
   assert.deepEqual(index.epubImages, [{
     id: 1, path: 'OEBPS/images/picture.png', mediaType: 'image/png', alt: 'Rabbit',
@@ -277,6 +278,7 @@ test('indexes a binary stream and reads only the requested novel window', async 
   };
   const index = await indexPersistentNovel(storage, file);
   assert.equal(index.indexVersion, NOVEL_INDEX_VERSION);
+  assert.equal(index.speechLanguage, 'zh');
   assert.equal(index.encoding, 'utf-8');
   assert.deepEqual(index.chapters.map(({ title }) => title), ['前言', '第一章 开始', '第二章 继续']);
   assert.ok(index.textBytes > 100_000);

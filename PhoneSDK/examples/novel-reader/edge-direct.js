@@ -14,13 +14,14 @@ function timestamp(now) {
   return `${parts[0]} ${parts[2]} ${parts[1]} ${parts[3]} ${parts[4]} GMT+0000 (Coordinated Universal Time)`;
 }
 export function requestMessages(text,voice,id,now=Date.now(),rate=1) {
-  if(!VOICES.includes(voice)) throw new Error('Unsupported voice');
+  const role = EDGE_VOICES.find(entry => entry.name === voice);
+  if(!role) throw new Error('Unsupported voice');
   if(typeof text!=='string'||!text.trim()||Array.from(text).length>1200) throw new Error('Enter 1–1200 characters');
   if(!Number.isFinite(rate)||rate<0.5||rate>2) throw new Error('Invalid speech rate');
   if(/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(text)) throw new Error('Text contains unsupported control characters');
   const stamp=timestamp(now);
   const speed=Math.round((rate-1)*100);
-  const ssml=`<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'><voice name='${voice}'><prosody pitch='+0Hz' rate='${speed>=0?'+':''}${speed}%' volume='+0%'>${xml(text)}</prosody></voice></speak>`;
+  const ssml=`<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='${role.lang}'><voice name='${voice}'><prosody pitch='+0Hz' rate='${speed>=0?'+':''}${speed}%' volume='+0%'>${xml(text)}</prosody></voice></speak>`;
   return [
     `X-Timestamp:${stamp}\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n${JSON.stringify({context:{synthesis:{audio:{metadataoptions:{sentenceBoundaryEnabled:'false',wordBoundaryEnabled:'true'},outputFormat:'audio-24khz-48kbitrate-mono-mp3'}}}})}\r\n`,
     `X-RequestId:${id}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:${stamp}Z\r\nPath:ssml\r\n\r\n${ssml}`,

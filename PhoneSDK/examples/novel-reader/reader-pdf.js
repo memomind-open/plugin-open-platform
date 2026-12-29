@@ -1,4 +1,5 @@
 import { trimWindowEnd } from './reader-core.js';
+import { createBookLanguageDetector } from './reader-language.js';
 
 export const PDF_INDEX_VERSION = 1;
 const MAX_FILE_BYTES = 128 * 1024 * 1024;
@@ -152,10 +153,12 @@ export async function indexPersistentPdf(storage, file, onProgress = () => {}, {
   const entry = isolated ? await createDocumentEntry(storage, file).promise : await documentFor(storage, file);
   try {
     const chapters = [];
+    const language = createBookLanguageDetector();
     let textBytes = 0, emptyPages = 0;
     for (let page = 1; page <= entry.doc.numPages; page++) {
       const bytes = await pageBytes(entry, page);
       if (bytes.length) {
+        language.add(decoder.decode(bytes));
         chapters.push({ title: `Page ${page}`, byteOffset: textBytes, sourceOffset: textBytes,
           pdfPage: page, pdfBytes: bytes.length });
         textBytes += bytes.length;
@@ -165,7 +168,7 @@ export async function indexPersistentPdf(storage, file, onProgress = () => {}, {
     }
     if (!textBytes) throw new Error('PDF has no extractable text. Scanned PDFs require OCR and are not supported');
     return { format: 'pdf', encoding: 'utf-8', indexVersion: PDF_INDEX_VERSION, textBytes,
-      chapters, pdfPageCount: entry.doc.numPages, pdfEmptyPages: emptyPages };
+      chapters, speechLanguage: language.result(), pdfPageCount: entry.doc.numPages, pdfEmptyPages: emptyPages };
   } catch (error) {
     if (active === entry) await closePdfReader(file.fileId);
     throw error;
