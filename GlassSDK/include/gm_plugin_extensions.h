@@ -432,4 +432,19 @@ typedef struct gm_plugin_ble_gatt_bond_list_extension_api {
     gm_plugin_result_t (*get_bonded_accessories)(uint32_t client_id, uint32_t request_id);
 } gm_plugin_ble_gatt_bond_list_extension_api_t;
 
+/* Optional ID 8 v2. The frozen single-slot v1 table is the first member.
+ * Only the exact synchronous response to the reserved v1 probe below permits
+ * accessing the two additional slots. Normal v1 requests are unchanged. */
+typedef struct gm_plugin_ble_gatt_bond_list_v2_extension_api {
+    gm_plugin_ble_gatt_bond_list_extension_api_t v1;
+    gm_plugin_result_t (*get_bond_records)(uint32_t client_id, uint32_t request_id);
+    gm_plugin_result_t (*unbond_recovered)(uint32_t client_id, const gm_ble_device_t *identity,
+                                           uint32_t request_id);
+} gm_plugin_ble_gatt_bond_list_v2_extension_api_t;
+
+/* get_bonded_accessories(GM_BLE_BOND_LIST_V2_QUERY, 0) is a synchronous,
+ * side-effect-free layout probe, not a request. No client or event is needed. */
+#define GM_BLE_BOND_LIST_V2_QUERY UINT32_C(0x424C5632)
+#define GM_BLE_BOND_LIST_V2_INFO ((gm_plugin_result_t)(UINT32_C(0x424C0200) | sizeof(gm_plugin_ble_gatt_bond_list_v2_extension_api_t)))
+
 #endif

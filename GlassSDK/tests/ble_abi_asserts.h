@@ -11,6 +11,14 @@ BLE_CHECK(refresh_table, sizeof(gm_plugin_ble_gatt_refresh_extension_api_t) == s
 BLE_CHECK(bond_list_id, GM_PLUGIN_EXTENSION_BLE_GATT_BOND_LIST == 8U);
 BLE_CHECK(bond_list_slot, offsetof(gm_plugin_ble_gatt_bond_list_extension_api_t, get_bonded_accessories) == 0U);
 BLE_CHECK(bond_list_table, sizeof(gm_plugin_ble_gatt_bond_list_extension_api_t) == sizeof(void (*)(void)));
+BLE_CHECK(bond_list_v2_prefix, offsetof(gm_plugin_ble_gatt_bond_list_v2_extension_api_t, v1) == 0U);
+BLE_CHECK(bond_records_slot, offsetof(gm_plugin_ble_gatt_bond_list_v2_extension_api_t, get_bond_records)
+    == sizeof(void (*)(void)));
+BLE_CHECK(unbond_recovered_slot, offsetof(gm_plugin_ble_gatt_bond_list_v2_extension_api_t, unbond_recovered)
+    == 2U * sizeof(void (*)(void)));
+BLE_CHECK(bond_list_v2_table, sizeof(gm_plugin_ble_gatt_bond_list_v2_extension_api_t) == 3U * sizeof(void (*)(void)));
+BLE_CHECK(bond_list_v2_query, GM_BLE_BOND_LIST_V2_QUERY == UINT32_C(0x424C5632));
+BLE_CHECK(bond_list_v2_info, GM_BLE_BOND_LIST_V2_INFO == (UINT32_C(0x424C0200) | (3U * sizeof(void (*)(void)))));
 BLE_CHECK(uuid, sizeof(gm_ble_uuid_t) == 17U);
 BLE_CHECK(device, sizeof(gm_ble_device_t) == 42U);
 BLE_CHECK(filter, sizeof(gm_ble_scan_filter_t) == 56U);
@@ -40,6 +48,7 @@ BLE_CHECK(discovery_catalog_limit, GM_BLE_DISCOVERY_CATALOG_LIMIT == 1U);
 BLE_CHECK(max_bonds, GM_BLE_BOND_MAX == 4U);
 BLE_CHECK(max_bonded_accessories, GM_BLE_BONDED_ACCESSORY_MAX == 5U);
 BLE_CHECK(bond_system_hogp, GM_BLE_BOND_SYSTEM_HOGP == 1U);
+BLE_CHECK(bond_recoverable, GM_BLE_BOND_RECOVERABLE == 2U);
 
 #define BLE_SLOT(member, index) \
     BLE_CHECK(slot_##member, offsetof(gm_plugin_ble_gatt_extension_api_t, member) \

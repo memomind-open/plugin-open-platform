@@ -10,6 +10,17 @@ the GMP. Clear/disable the phone plugin component in Studio.
 Use glasses firmware implementing the full current ID `6` table, including
 HOGP key-snapshot coexistence protection and opt-in raw attribute-page discovery.
 
+If a new connection is rejected because pairing records are full, matching
+firmware reports **BLE full** (all BLE bonds) or **Accessories full** (the
+shared accessory quota), with usage and counts for plugin-managed and other
+records. For example, **BLE full 5/5: Plugin 0, other 5** can appear even
+with no entries in **Devices**. Open **Unpair** in the demo to review the
+available records. The main menu highlights it if the selection hasn't moved.
+The counts do not say how many bonds are removable. Protected phone records
+are not listed, and the demo may have nothing it can remove. Older firmware
+without counters keeps the generic pairing-full message. A quota failure
+never starts an unpair operation.
+
 The numbered notes below describe internal development builds, not installable
 package versions. The current package is V1.
 
@@ -169,7 +180,11 @@ that the glasses firmware lacks the extension.
 The default **basic menu** has seven entries:
 
 1. **Scan & Connect** opens the list and starts scanning; leaving that page
-   automatically requests **Stop scan**. On entry, the first device (or the
+   automatically requests **Stop scan**. On supporting firmware, the picker
+   hides observation-only broadcasts, but keeps the connected HOGP peer.
+   A device can appear later if it starts advertising as connectable. Older
+   firmware does not classify scan results, so its list remains unfiltered.
+   On entry, the first device (or the
    waiting row) has focus. One primary single click moves to the mode row;
    double-click it to toggle **Mode: Auto checks** and **Mode: Connect only**.
    Each new scan starts in **Auto checks**. Repeated Back/Stop does not
@@ -179,17 +194,23 @@ The default **basic menu** has seven entries:
    the demo never disconnects an established GATT session just to stop a scan.
    If the local client
    is unavailable, this same row becomes **Retry client** (one explicit retry).
-2. **Devices** queries up to four plugin-owned GATT bonds plus the current
-   App-bound HOGP accessory when ID `8` is available. It shows rows only
-   after a successful terminal result.
-   Select a saved stable identity to connect directly and run automatic checks,
+2. **Devices** queries up to five accessories. ID `8` v2 can show plugin-owned
+   bonds, the App-bound HOGP accessory and verified offline BLE accessory bonds
+   with missing ownership. For those rows, Devices and Unpair show the name
+   (or `(unnamed)`), last two MAC bytes and **[Cleanup only]** on one line. Selecting
+   one highlights **Unpair** on the main menu without connecting or deleting.
+   The demo checks for v2 through `gm_plugin_ble_bond_list_v2_get` at startup.
+   Only the exact version-and-size response from the original v1 slot enables
+   cleanup. ID `8` v1 lists plugin and App-bound HOGP bonds; ID `6` alone
+   lists only plugin-owned bonds. Rows appear only after a successful terminal result.
+   Select a reconnectable stable identity to connect directly and run automatic checks,
    without scanning or an unpair confirmation. Stopping/replacing/reimporting the plugin clears its
    RAM, not the glasses' saved bonds; the next visit queries them again.
    This is not a live online inventory or a per-package history. Phone and
-   unknown legacy bonds are excluded. An empty successful list says to use
-   Scan & Connect; a failed/partial query does not become an
+   unverified bonds are excluded. An empty successful list does not mean
+   the glasses have no bonds; a failed/partial query does not become an
    empty success. Scanning is stopped first; Back cancels any deferred load.
-   No automatic reconnect or new plugin/firmware storage is added.
+   Missing records the firmware cannot verify stay hidden.
 3. **Disconnect** detaches the current plugin session; shared HOGP stays up.
 4. **Unpair** shows the same list as Devices. Confirm once to remove an offline
    plugin bond or to disconnect and then remove a verified online plugin bond.
@@ -199,14 +220,20 @@ The default **basic menu** has seven entries:
    not used as proof. If the identity cannot be verified (including on older
    firmware), disconnect manually and retry. Unpairing an offline peer leaves
    any other live connection alone. An App-bound HOGP row still directs the user
-   to the App.
+   to the App. For a **[Cleanup only]** row, check the full address and type on
+   the **REMOVE OFFLINE BLE BOND?** screen. The default is **CANCEL**. Only
+   explicit confirmation submits `unbond_recovered`. The Host rechecks that
+   the bond is eligible and offline. No live connection is detached and no
+   Classic key is removed. Reopen **Unpair** after failure; the demo never
+   retries cleanup through ordinary unbond.
    After successful unpair, the peer is no longer offered as a retained
    `[last]` connection shortcut. If the peer advertises again, it can appear
    as a new discovery.
    If a scan is active or stopping, it requests/waits for stop and then loads
    the list automatically. Leaving Unpair before scan completion cancels that
    deferred load, so no late event reopens the page or starts an unexpected query.
-   An empty list explains that system HOGP must be unpaired in the official App.
+   An empty list explains that protected bonds are hidden and system HOGP
+   must be unpaired in the official App.
 5. **Results** shows the latest HEX value and counters for completed reads (R),
    subscriptions (S), errors (E), received notifications (RX) and notification
    drops (Loss). For a notification,
@@ -237,8 +264,8 @@ scanning stops, the Demo requests a stop without hiding the rejection reason.
 The connected device runs the automatic checks below in **Auto checks** mode.
 In **Connect only** mode it establishes the session without starting automatic
 pairing, discovery, reads, or subscriptions; manual GATT actions are still
-available. Selecting a **Devices** row always uses automatic checks. A row in
-**Unpair** opens a confirmation, defaulting to **CANCEL**.
+available. Reconnectable **Devices** rows use automatic checks. Removable
+**Unpair** rows open a confirmation, defaulting to **CANCEL**.
 The main-menu cursor starts on **Results** after accepted connection submission;
 an immediate repeated select therefore opens a read-only page. **Disconnect**
 remains available only by deliberately selecting its own row. The automatic
@@ -285,7 +312,7 @@ Connect/attach -> Pair/restore encryption -> Confirm actual session encryption
   -> Full GATT catalog -> Select one eligible service instance from the catalog
   -> Read its readable characteristics -> Subscribe its allowed Notify/Indicate values
   -> Unsubscribe/re-enable the first confirmed subscription once
-  -> Session-state query -> Owned-bond list -> Monitor incoming values
+  -> Session-state query -> Paired device list -> Monitor incoming values
 ```
 
 The target service comes from the successfully discovered catalog, not a guessed
@@ -429,8 +456,9 @@ tests do not certify radio coexistence or a third-party peripheral's behavior.
    disconnected/detached `CONNECTION` event. A shared HOGP session is detached;
    the Host leaves system HID connected. The last session remains queryable
    until this client is closed, but old GATT handles are invalidated immediately.
-9. **Unpair** removes only explicitly recorded plugin-manager bonds, not phone,
-   App-bound HOGP or unknown legacy records. Wait for the successful list
+9. **Unpair** removes plugin-managed bonds or, separately through ID `8` v2,
+   verified cleanup-only BLE bonds. It cannot remove phone, App-bound HOGP
+   or unknown legacy records. Wait for the successful list
    result and confirm the stable address/type. A verified online plugin
    session detaches before unbond; an offline peer needs no detach. A failed
    verification or detach never submits unbond. Refresh after a successful
@@ -551,7 +579,8 @@ also cover Unpair/Devices and all editor/catalog/menu entry/back transitions,
 late bond/state/scan/read completions, per-characteristic result retention and
 the trimmed diagnostic-menu mapping. They
 also cover read-only connection focus, repeated select without disconnect,
-empty/nonempty/failed bond-query isolation, explicit same-peer reconnect without
+empty/nonempty/failed bond-query isolation, ID `8` v2 cleanup confirmation,
+conflicting ownership, ID `8` v2 → v1 → ID `6` fallback, explicit same-peer reconnect without
 scan, and last-peer selection remaining stable as new scan rows arrive. System-call UI tests
 also discover and execute this new example, without skipping it. Set `CFLAGS`
 to add native sanitizers. These are not real BLE/device or Studio GUI results.
@@ -564,4 +593,5 @@ workflow. No firmware or shared SDK ABI changes are needed to edit the lab.
 Physical acceptance is still pending: scan/connect both an independent peripheral
 and an already-connected HOGP peer; verify full/targeted discovery, read/write,
 notification/indication, failure codes, plugin-first/HOGP-first takeover, phone
-ANCS alongside HID, owned offline unbond, stop/reopen, and power-loss recovery.
+ANCS alongside HID, owned offline unbond, verified cleanup, rejection after
+ownership changes, stop/reopen, and power-loss recovery.

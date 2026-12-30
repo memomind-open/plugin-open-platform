@@ -9,6 +9,10 @@ static gm_plugin_result_t ble_result;
 static bool ble_null;
 static bool refresh_supported, refresh_null;
 static gm_plugin_ble_gatt_refresh_extension_api_t refresh_table;
+static const gm_plugin_ble_gatt_bond_list_extension_api_t *host_bond_list;
+static gm_plugin_result_t bond_list_result = GM_PLUGIN_ENOTSUP;
+static gm_plugin_result_t probe_result;
+static unsigned bond_probes, ordinary_queries;
 static unsigned capabilities_calls, active_calls, discovery_calls;
 static gm_plugin_result_t capabilities(gm_ble_capabilities_t *out)
 {
@@ -93,6 +97,16 @@ static gm_plugin_result_t bonded_devices(uint32_t id, uint32_t request)
     (void)request;
     return client_only(id);
 }
+static gm_plugin_result_t bonded_accessories(uint32_t client, uint32_t request)
+{
+    if (client == GM_BLE_BOND_LIST_V2_QUERY && request == 0) {
+        bond_probes++;
+        return probe_result;
+    }
+    assert(client == 17 && request == 23);
+    ordinary_queries++;
+    return GM_PLUGIN_OK;
+}
 static uint32_t random_u32(void)
 {
     return 42;
@@ -128,6 +142,9 @@ static gm_plugin_result_t extension_get(gm_plugin_extension_id_t id, const void 
         case GM_PLUGIN_EXTENSION_BLE_GATT_REFRESH:
             *out = refresh_null ? NULL : &refresh_table;
             return refresh_supported ? GM_PLUGIN_OK : GM_PLUGIN_ENOTSUP;
+        case GM_PLUGIN_EXTENSION_BLE_GATT_BOND_LIST:
+            *out = host_bond_list;
+            return bond_list_result;
         default:
             return GM_PLUGIN_ENOTSUP;
     }
@@ -155,8 +172,100 @@ static gm_plugin_ble_gatt_extension_api_t complete_table(void)
     return api;
 }
 
+static void check_bond_list_versions(const gm_plugin_host_api_t *host)
+{
+    /* A real one-slot allocation: ASan catches reads beyond v1 on a failed probe. */
+    static const gm_plugin_ble_gatt_bond_list_extension_api_t old = {bonded_accessories};
+    static gm_plugin_ble_gatt_bond_list_v2_extension_api_t current;
+    const gm_plugin_ble_gatt_bond_list_extension_api_t *v1;
+    const gm_plugin_ble_gatt_bond_list_v2_extension_api_t *v2 = &current;
+
+    assert(gm_plugin_ble_bond_list_v2_get(host, NULL) == GM_PLUGIN_EINVAL);
+    assert(gm_plugin_ble_bond_list_v2_get(NULL, &v2) == GM_PLUGIN_EINVAL && !v2);
+    assert(gm_plugin_ble_bond_list_v2_get(host, &v2) == GM_PLUGIN_ENOTSUP && !v2);
+    bond_list_result = GM_PLUGIN_EIO;
+    assert(gm_plugin_ble_bond_list_v2_get(host, &v2) == GM_PLUGIN_EIO && !v2);
+    bond_list_result = GM_PLUGIN_OK;
+    assert(gm_plugin_ble_bond_list_v2_get(host, &v2) == GM_PLUGIN_ENOTSUP && !v2); /* NULL */
+    host_bond_list = &current.v1;
+    assert(gm_plugin_ble_bond_list_v2_get(host, &v2) == GM_PLUGIN_ENOTSUP && !v2); /* NULL slot */
+    host_bond_list = &old;
+    ble_result = GM_PLUGIN_ENOTSUP;
+    assert(gm_plugin_ble_bond_list_v2_get(host, &v2) == GM_PLUGIN_ENOTSUP && !v2);
+    ble_result = GM_PLUGIN_OK;
+    assert(!bond_probes && !ordinary_queries);
+
+    const gm_plugin_result_t invalid[] = {
+        GM_PLUGIN_EINVAL, GM_PLUGIN_ENOTSUP, GM_PLUGIN_OK, 1,
+        GM_BLE_BOND_LIST_V2_INFO ^ 1,     /* wrong size */
+        GM_BLE_BOND_LIST_V2_INFO ^ 0x100, /* wrong version */
+        GM_BLE_BOND_LIST_V2_INFO ^ 0x10000 /* wrong marker */
+    };
+    for (unsigned i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        probe_result = invalid[i];
+        v2 = &current;
+        assert(gm_plugin_ble_bond_list_v2_get(host, &v2) == GM_PLUGIN_ENOTSUP && !v2);
+        assert(bond_probes == i + 1 && !ordinary_queries && !active_calls);
+    }
+    assert(gm_plugin_ble_bond_list_get(host, &v1) == GM_PLUGIN_OK && v1 == &old);
+    assert(v1->get_bonded_accessories(17, 23) == GM_PLUGIN_OK && ordinary_queries == 1);
+
+    host_bond_list = &current.v1;
+    current.v1 = old;
+    probe_result = GM_BLE_BOND_LIST_V2_INFO;
+    current.get_bond_records = bonded_devices;
+    assert(gm_plugin_ble_bond_list_v2_get(host, &v2) == GM_PLUGIN_ENOTSUP && !v2);
+    current.get_bond_records = NULL;
+    current.unbond_recovered = connect_device;
+    assert(gm_plugin_ble_bond_list_v2_get(host, &v2) == GM_PLUGIN_ENOTSUP && !v2);
+    current.get_bond_records = bonded_devices;
+    assert(gm_plugin_ble_bond_list_v2_get(host, &v2) == GM_PLUGIN_OK && v2 == &current);
+    assert(!active_calls && ordinary_queries == 1);
+    unsigned before = bond_probes;
+    /* A v1 plugin on v2 firmware still reads and uses only its original slot. */
+    assert(gm_plugin_ble_bond_list_get(host, &v1) == GM_PLUGIN_OK && v1 == &current.v1);
+    assert(v1->get_bonded_accessories(17, 23) == GM_PLUGIN_OK && ordinary_queries == 2);
+    assert(bond_probes == before && !active_calls && !capabilities_calls);
+}
+
+static void bond_limit_payload_tests(void)
+{
+    uint8_t data[] = {1, 1, 5, 5, 0};
+    gm_ble_event_t event = {
+        .struct_size = sizeof(event), .type = GM_BLE_EVENT_RESULT,
+        .operation = GM_BLE_OP_CONNECT, .result = GM_PLUGIN_EBUSY,
+        .properties = GM_BLE_CONNECT_BOND_LIMIT, .data = data, .data_length = sizeof(data),
+    };
+    gm_ble_bond_limit_info_t info;
+    assert(gm_plugin_ble_bond_limit_info(&event, &info));
+    assert(info.kind == GM_BLE_LIMIT_SMP && info.used == 5 && info.limit == 5 && !info.managed);
+    assert(!gm_plugin_ble_bond_limit_info(NULL, &info));
+    assert(!gm_plugin_ble_bond_limit_info(&event, NULL));
+    event.data = NULL;
+    assert(!gm_plugin_ble_bond_limit_info(&event, &info));
+    event.data = data;
+    event.data_length--;
+    assert(!gm_plugin_ble_bond_limit_info(&event, &info));
+    event.data_length = sizeof(data);
+    event.operation = GM_BLE_OP_READ;
+    assert(!gm_plugin_ble_bond_limit_info(&event, &info));
+    event.operation = GM_BLE_OP_CONNECT;
+    event.properties = GM_BLE_CONNECT_SLOT_UNAVAILABLE;
+    assert(!gm_plugin_ble_bond_limit_info(&event, &info));
+    event.properties = GM_BLE_CONNECT_BOND_LIMIT;
+    const uint8_t invalid[][5] = {
+        {2, 1, 5, 5, 1}, {1, 3, 5, 5, 1}, {1, 1, 4, 5, 1},
+        {1, 2, 4, 4, 5}, {1, 2, 0, 0, 0},
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        event.data = invalid[i];
+        assert(!gm_plugin_ble_bond_limit_info(&event, &info));
+    }
+}
+
 int main(void)
 {
+    bond_limit_payload_tests();
     gm_plugin_host_api_t host = {0};
     const gm_plugin_ble_gatt_extension_api_t *found = &table;
     assert(gm_plugin_ble_get(NULL, &found) == GM_PLUGIN_EINVAL && found == NULL);
@@ -218,6 +327,7 @@ int main(void)
     assert(gm_plugin_ble_refresh_get(&host, &refresh) == GM_PLUGIN_ENOTSUP && !refresh);
     refresh_null = false;
     assert(gm_plugin_ble_refresh_get(&host, &refresh) == GM_PLUGIN_OK && refresh == &refresh_table);
+    check_bond_list_versions(&host);
     assert(!active_calls && sizeof(table) == 17U * sizeof(void (*)(void)));
     gm_plugin_descriptor_t plugin = {0};
     plugin.struct_size = sizeof(plugin);

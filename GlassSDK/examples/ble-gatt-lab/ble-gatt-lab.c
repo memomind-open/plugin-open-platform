@@ -83,6 +83,7 @@ typedef struct {
     const gm_plugin_ble_gatt_extension_api_t *ble;
     const gm_plugin_ble_gatt_refresh_extension_api_t *refresh;
     const gm_plugin_ble_gatt_bond_list_extension_api_t *bond_list;
+    const gm_plugin_ble_gatt_bond_list_v2_extension_api_t *bond_list_v2;
     gm_plugin_lvgl_obj_t *title, *body, *status, *hint;
     gm_ble_capabilities_t caps;
     gm_ble_device_t *devices;
@@ -110,7 +111,7 @@ typedef struct {
     bool notification_redraw_pending;
     bool overflow, confirm_enabled, advanced, auto_unsubscribe_tested;
     bool catalog_all, gatt_view, edit_write, pending_gatt;
-    bool bonds_valid, bonds_overflow, peer_known;
+    bool bonds_valid, bonds_overflow, bonds_invalid, confirm_recovery, peer_known;
     bool scan_stopping, bonds_after_scan, scan_connect_only;
     uint8_t auto_stage, auto_index, auto_reads, auto_subscriptions, auto_errors, security_polls;
     uint32_t security_polled_at;
@@ -182,9 +183,9 @@ static const char *const auto_names[] = {"Idle",
                                          "Read paired devices"};
 static const char digits[] = "0123456789ABCDEF";
 static const char no_plugin_bonds[] =
-    "No plugin bonds to unpair.\nSystem HOGP: unpair in App.";
+    "No plugin bonds. Protected bonds hidden.\nHOGP: unpair in App.";
 static const char no_saved_devices[] =
-    "No saved GATT devices. Use Scan & Connect.\nSystem HOGP is managed in App.";
+    "No saved GATT devices on this list.\nProtected records may be hidden.";
 static const char unpair_in_app[] = "App-bound HOGP: unpair in App > Third-party Devices.";
 static const char unpair_unverified[] =
     "Cannot verify this live peer. Disconnect it first, then retry Unpair.";
@@ -290,12 +291,14 @@ static void page_hint(void)
                 ? (s_lab.bond_list ? "Loading paired devices..." : "Loading saved GATT devices...")
             : !s_lab.bonds_valid ? "List unavailable. Reopen Devices to retry."
             : !s_lab.bond_count ? no_saved_devices
-            : "Paired devices (not live status). Double-click to connect.");
+            : s_lab.bond_list_v2 ? "Double-click to connect. Cleanup only: use Unpair."
+                                  : "Paired devices (not live status). Double-click to connect.");
         break;
     case PAGE_BONDS:
         say(s_lab.pending_op == GM_BLE_OP_GET_BONDED_DEVICES ? "Loading paired devices..."
-            : s_lab.bonds_valid && !s_lab.bond_count
-                ? no_plugin_bonds : "Select a plugin bond. A verified live connection is detached first.");
+            : !s_lab.bonds_valid ? "List unavailable. Reopen Unpair to retry."
+            : !s_lab.bond_count ? no_plugin_bonds
+            : "Select a bond to review. App-bound HOGP must be unpaired in App.");
         break;
     case PAGE_GATT:
         say(s_lab.pending_op == GM_BLE_OP_DISCOVER_ALL ? "Loading full GATT catalog..."
@@ -520,7 +523,15 @@ static void cancel_unpair(const char *reason)
 static void submit_unbond(void)
 {
     uint32_t id = begin(GM_BLE_OP_UNBOND);
-    gm_plugin_result_t result = s_lab.ble->unbond(s_lab.client, &s_lab.confirm_peer, id);
+    gm_plugin_result_t result;
+    if (s_lab.confirm_recovery) {
+        /* Consume the snapshot even on rejection. Never retry via ordinary unbond. */
+        s_lab.bonds_valid = false;
+        s_lab.selected_bond = -1;
+        result = s_lab.bond_list_v2->unbond_recovered(s_lab.client, &s_lab.confirm_peer, id);
+    } else {
+        result = s_lab.ble->unbond(s_lab.client, &s_lab.confirm_peer, id);
+    }
     submitted(result);
     if (result != GM_PLUGIN_OK) {
         s_lab.unpair_stage = UNPAIR_NONE;
@@ -540,16 +551,38 @@ static void reset_bonds(void)
 {
     s_lab.bond_count = 0;
     s_lab.selected_bond = -1;
-    s_lab.bonds_valid = s_lab.bonds_overflow = false;
+    s_lab.bonds_valid = s_lab.bonds_overflow = s_lab.bonds_invalid = false;
 }
 static gm_plugin_result_t get_bond_list(uint32_t request)
 {
-    return s_lab.bond_list ? s_lab.bond_list->get_bonded_accessories(s_lab.client, request)
-                           : s_lab.ble->get_bonded_devices(s_lab.client, request);
+    if (s_lab.bond_list_v2) {
+        gm_plugin_result_t rc = s_lab.bond_list_v2->get_bond_records(s_lab.client, request);
+        if (rc != GM_PLUGIN_ENOTSUP) {
+            return rc;
+        }
+        s_lab.bond_list_v2 = NULL;
+    }
+    if (s_lab.bond_list) {
+        gm_plugin_result_t rc = s_lab.bond_list->get_bonded_accessories(s_lab.client, request);
+        if (rc != GM_PLUGIN_ENOTSUP) {
+            return rc;
+        }
+        s_lab.bond_list = NULL;
+    }
+    return s_lab.ble->get_bonded_devices(s_lab.client, request);
 }
 static void collect_bond(const gm_ble_event_t *event)
 {
     const gm_ble_device_t *device = &event->device;
+    bool extended = s_lab.bond_list != NULL;
+    bool recovery = event->properties == GM_BLE_BOND_RECOVERABLE;
+    if (event->result != GM_PLUGIN_OK ||
+        (recovery && (!s_lab.bond_list_v2 || device->connected || device->hid_ready ||
+                      (device->address_type != 2 && device->address_type != 3))) ||
+        (!recovery && event->properties && !(extended && event->properties == GM_BLE_BOND_SYSTEM_HOGP))) {
+        s_lab.bonds_invalid = true; /* Never downgrade unfamiliar flags to managed. */
+        return;
+    }
     unsigned index;
     for (index = 0; index < s_lab.bond_count; index++) {
         if (s_lab.bonds[index].address_type == device->address_type &&
@@ -557,17 +590,17 @@ static void collect_bond(const gm_ble_event_t *event)
             break;
         }
     }
-    unsigned limit = s_lab.bond_list ? GM_BLE_BONDED_ACCESSORY_MAX : GM_BLE_BOND_MAX;
+    unsigned limit = extended ? GM_BLE_BONDED_ACCESSORY_MAX : GM_BLE_BOND_MAX;
     if (index == limit) {
         s_lab.bonds_overflow = true;
         return;
     }
     if (index == s_lab.bond_count) {
-        s_lab.bond_flags[index] = 0;
+        s_lab.bond_flags[index] = event->properties;
         s_lab.bond_count++;
-    }
-    if (s_lab.bond_list) {
-        s_lab.bond_flags[index] |= event->properties & GM_BLE_BOND_SYSTEM_HOGP;
+    } else if (s_lab.bond_flags[index] != event->properties) {
+        s_lab.bonds_invalid = true; /* Conflicting ownership within this snapshot. */
+        return;
     }
     s_lab.libc->memcpy(&s_lab.bonds[index], device, sizeof(*device));
     s_lab.bonds[index].name[GM_BLE_NAME_MAX] = 0;
@@ -1161,7 +1194,23 @@ static void completed(const gm_ble_event_t *event)
         } else if (event->properties == GM_BLE_CONNECT_SLOT_UNAVAILABLE) {
             say("No free BLE accessory slot. Disconnect an accessory and retry.");
         } else if (event->properties == GM_BLE_CONNECT_BOND_LIMIT) {
-            say("Pairing records full. Unpair an accessory first.");
+            /* Offer the existing picker without starting a query or unpair.
+             * Leave the cursor alone if the user has already moved on. */
+            if (s_lab.page == PAGE_MENU && !s_lab.advanced && s_lab.pending_view == s_lab.view_id &&
+                s_lab.selection < sizeof(basic_menu) && basic_menu[s_lab.selection] == MENU_VALUE) {
+                menu_select(MENU_BONDS);
+            }
+            gm_ble_bond_limit_info_t quota;
+            if (gm_plugin_ble_bond_limit_info(event, &quota)) {
+                s_lab.libc->snprintf(s_lab.message, sizeof(s_lab.message),
+                                     "%s full %u/%u: Plugin %u, other %u\nOpen Unpair to review bonds.",
+                                     quota.kind == GM_BLE_LIMIT_SMP ? "BLE" : "Accessories",
+                                     (unsigned)quota.used, (unsigned)quota.limit,
+                                     (unsigned)quota.managed, (unsigned)(quota.used - quota.managed));
+                s_lab.dirty = true;
+            } else {
+                say("Pairing records full.\nOpen Unpair to review bonds.");
+            }
         } else {
             say("Radio busy; retry after the current setup/cancel. App-first is not required.");
         }
@@ -1202,7 +1251,21 @@ static void completed(const gm_ble_event_t *event)
             return;
         }
     } else if (operation == GM_BLE_OP_GET_BONDED_DEVICES) {
-        s_lab.bonds_valid = event->result == GM_PLUGIN_OK && !s_lab.bonds_overflow;
+        if (event->result == GM_PLUGIN_ENOTSUP && s_lab.bond_list) {
+            /* Discard any staged rows; late events cannot enter the fallback query. */
+            if (s_lab.bond_list_v2) {
+                s_lab.bond_list_v2 = NULL;
+            } else {
+                s_lab.bond_list = NULL;
+            }
+            reset_bonds();
+            if (s_lab.auto_stage == AUTO_BONDS || s_lab.pending_view == s_lab.view_id) {
+                uint32_t id = begin(GM_BLE_OP_GET_BONDED_DEVICES);
+                submitted(get_bond_list(id));
+            }
+            return;
+        }
+        s_lab.bonds_valid = event->result == GM_PLUGIN_OK && !s_lab.bonds_overflow && !s_lab.bonds_invalid;
         if (!s_lab.bonds_valid) {
             s_lab.bond_count = 0;
         }
@@ -1242,6 +1305,11 @@ static void completed(const gm_ble_event_t *event)
     }
     if (operation == GM_BLE_OP_UNBOND) {
         s_lab.unpair_stage = UNPAIR_NONE;
+        if (s_lab.confirm_recovery) {
+            say(event->result == GM_PLUGIN_OK ? "BLE bond removed."
+                : "Cleanup failed. Reopen Unpair to check this bond.");
+            return;
+        }
     }
     if (operation == GM_BLE_OP_UNBOND && event->result == GM_PLUGIN_EPERM) {
         s_lab.bonds_valid = false;
@@ -1257,8 +1325,9 @@ static void completed(const gm_ble_event_t *event)
             : "Service discovery failed. It may not be available on this device. See log.");
         return;
     }
-    if (operation == GM_BLE_OP_GET_BONDED_DEVICES && s_lab.bonds_valid &&
-        s_lab.page == PAGE_SAVED_DEVICES && s_lab.pending_view == s_lab.view_id) {
+    if (operation == GM_BLE_OP_GET_BONDED_DEVICES &&
+        (s_lab.page == PAGE_SAVED_DEVICES || s_lab.page == PAGE_BONDS) &&
+        s_lab.pending_view == s_lab.view_id && (s_lab.bonds_valid || s_lab.bonds_invalid)) {
         page_hint();
         return;
     }
@@ -1311,6 +1380,21 @@ static void on_ble(void *context, const gm_ble_event_t *event)
         page_hint();
     }
 }
+static const char *connect_rejection_name(uint8_t properties)
+{
+    switch (properties) {
+    case 0:
+        return "BUSY";
+    case GM_BLE_CONNECT_PLUGIN_LIMIT:
+        return "PLUGIN_LIMIT";
+    case GM_BLE_CONNECT_SLOT_UNAVAILABLE:
+        return "SLOT_UNAVAILABLE";
+    case GM_BLE_CONNECT_BOND_LIMIT:
+        return "BOND_LIMIT";
+    default:
+        return "UNKNOWN";
+    }
+}
 static void handle_ble(void *context, const gm_ble_event_t *event)
 {
     (void)context;
@@ -1327,10 +1411,19 @@ static void handle_ble(void *context, const gm_ble_event_t *event)
         }
         return;
     }
-    if (event->type != GM_BLE_EVENT_SCAN_RESULT && event->type != GM_BLE_EVENT_SCAN_ENDED
-        && event->type != GM_BLE_EVENT_SERVICE && event->type != GM_BLE_EVENT_CHARACTERISTIC
-        && event->type != GM_BLE_EVENT_DESCRIPTOR && event->type != GM_BLE_EVENT_ATTRIBUTE
-        && event->type != GM_BLE_EVENT_NOTIFICATION) {
+    if (event->type == GM_BLE_EVENT_RESULT && event->operation == GM_BLE_OP_CONNECT
+        && event->result == GM_PLUGIN_EBUSY) {
+        s_lab.host->log("[ble_lab] event=%u op=%u req=%lu session=%lu rc=%ld "
+                        "properties=%u(%s) ATT=%u h=%04X len=%u",
+                        (unsigned)event->type, (unsigned)event->operation,
+                        (unsigned long)event->request_id, (unsigned long)event->session_id,
+                        (long)event->result, (unsigned)event->properties,
+                        connect_rejection_name(event->properties), (unsigned)event->att_error,
+                        (unsigned)event->handle, (unsigned)event->data_length);
+    } else if (event->type != GM_BLE_EVENT_SCAN_RESULT && event->type != GM_BLE_EVENT_SCAN_ENDED
+               && event->type != GM_BLE_EVENT_SERVICE && event->type != GM_BLE_EVENT_CHARACTERISTIC
+               && event->type != GM_BLE_EVENT_DESCRIPTOR && event->type != GM_BLE_EVENT_ATTRIBUTE
+               && event->type != GM_BLE_EVENT_NOTIFICATION) {
         s_lab.host->log("[ble_lab] event=%u op=%u req=%lu session=%lu rc=%ld ATT=%u h=%04X len=%u",
                         (unsigned)event->type, (unsigned)event->operation,
                         (unsigned long)event->request_id, (unsigned long)event->session_id,
@@ -1354,7 +1447,11 @@ static void handle_ble(void *context, const gm_ble_event_t *event)
         }
         if (s_lab.scan_id == event->scan_id && s_lab.scan_view) {
             s_lab.scan_reports++;
-            collect_device(&event->device);
+            /* Older hosts don't classify scan results. Live HOGP peers can
+             * be attached even if they have stopped advertising. */
+            if (event->device.connected || event->properties != GM_BLE_SCAN_OBSERVE_ONLY) {
+                collect_device(&event->device);
+            }
         }
         return;
     }
@@ -1649,6 +1746,12 @@ static void connect_selected(bool automatic)
     if (s_lab.page == PAGE_SAVED_DEVICES) {
         if (s_lab.bonds_valid && s_lab.selected_bond >= 0 &&
             (unsigned)s_lab.selected_bond < s_lab.bond_count) {
+            if (s_lab.bond_flags[s_lab.selected_bond] & GM_BLE_BOND_RECOVERABLE) {
+                enter_page(PAGE_MENU);
+                menu_select(MENU_BONDS);
+                say("Cleanup only. Open Unpair and select this BLE bond.");
+                return;
+            }
             selected = &s_lab.bonds[s_lab.selected_bond];
         }
     } else if (s_lab.selected_device == SELECT_LAST_PEER && s_lab.peer_known) {
@@ -1700,6 +1803,7 @@ static void confirm_action(uint8_t action, attribute_t *record)
     s_lab.confirm_handle = record ? record->value : 0;
     s_lab.confirm_session = s_lab.session;
     if (action == MENU_UNBOND) {
+        s_lab.confirm_recovery = (s_lab.bond_flags[s_lab.selected_bond] & GM_BLE_BOND_RECOVERABLE) != 0;
         s_lab.libc->memcpy(&s_lab.confirm_peer, &s_lab.bonds[s_lab.selected_bond],
                            sizeof(s_lab.confirm_peer));
     }
@@ -1735,7 +1839,9 @@ static void execute_confirmed(void)
     if (action == MENU_UNBOND) {
         bool target_live = s_lab.confirm_peer.connected ||
             (s_lab.connected && s_lab.peer_known && same_peer(&s_lab.peer, &s_lab.confirm_peer));
-        if (!target_live) {
+        if (s_lab.confirm_recovery && (!s_lab.bond_list_v2 || !s_lab.bonds_valid || target_live)) {
+            say("Cleanup unavailable. Reopen Unpair to check this bond.");
+        } else if (!target_live) {
             submit_unbond();
         } else if (s_lab.connected && s_lab.session) {
             uint32_t id = begin(GM_BLE_OP_GET_SESSION_STATE);
@@ -2138,7 +2244,6 @@ static unsigned page_count(void)
         return scan_list_visible() ? 1U + (peers ? peers : 1U) : peers;
     }
     case PAGE_BONDS:
-        return s_lab.bond_count;
     case PAGE_SAVED_DEVICES:
         return s_lab.bonds_valid ? s_lab.bond_count : 0;
     case PAGE_CATALOG:
@@ -2216,10 +2321,13 @@ static void row_text(unsigned index, char *out, unsigned capacity)
         }
         const gm_ble_device_t *peer = s_lab.page == PAGE_DEVICES ? device_row(index) : &s_lab.bonds[index];
         const char *retained = peer == &s_lab.peer ? (s_lab.connected ? " [session]" : " [last]") : "";
-        if (s_lab.page != PAGE_DEVICES && (s_lab.bond_flags[index] & GM_BLE_BOND_SYSTEM_HOGP)) {
+        bool cleanup = s_lab.page != PAGE_DEVICES && (s_lab.bond_flags[index] & GM_BLE_BOND_RECOVERABLE);
+        if (cleanup) {
+            retained = " [Cleanup only]";
+        } else if (s_lab.page != PAGE_DEVICES && (s_lab.bond_flags[index] & GM_BLE_BOND_SYSTEM_HOGP)) {
             retained = " [App-bound HOGP]";
         }
-        if (!s_lab.advanced) {
+        if (!s_lab.advanced || cleanup) {
             s_lab.libc->snprintf(out, capacity, "%u %s [%02X:%02X]%s", index + 1U,
                                  peer->name[0] ? peer->name : "(unnamed)",
                                  (unsigned)peer->address[1], (unsigned)peer->address[0], retained);
@@ -2228,6 +2336,12 @@ static void row_text(unsigned index, char *out, unsigned capacity)
                                  peer->name[0] ? peer->name : "(unnamed)", (unsigned)peer->address[1],
                                  (unsigned)peer->address[0], (unsigned)peer->address_type,
                                  (int)peer->rssi, retained);
+        }
+        /* An advertised name must not push the address or marker onto another row. */
+        for (unsigned i = 0; i < capacity && out[i]; i++) {
+            if (out[i] == '\n' || out[i] == '\r') {
+                out[i] = ' ';
+            }
         }
     } else if (s_lab.page == PAGE_CATALOG) {
         const attribute_t *record = &s_lab.catalog[index];
@@ -2269,7 +2383,6 @@ static void render(void)
     char line[100];
     char detail[176];
     unsigned count = page_count();
-    unsigned first = s_lab.rows ? s_lab.selection / s_lab.rows * s_lab.rows : 0;
     unsigned used = 0;
     bool notification = false;
     s_lab.screen[0] = 0;
@@ -2345,6 +2458,8 @@ static void render(void)
                                  (unsigned long)s_lab.notification_drops);
         }
     } else {
+        unsigned first = s_lab.rows ? s_lab.selection / s_lab.rows * s_lab.rows : 0;
+        s_lab.libc->snprintf(detail, sizeof(detail), "%s", s_lab.message);
         for (unsigned i = first; i < count && i < first + s_lab.rows; i++) {
             row_text(i, line, sizeof(line));
             int n = s_lab.libc->snprintf(s_lab.screen + used, sizeof(s_lab.screen) - used,
@@ -2354,7 +2469,6 @@ static void render(void)
             }
             used += (unsigned)n;
         }
-        s_lab.libc->snprintf(detail, sizeof(detail), "%s", s_lab.message);
         if (s_lab.page == PAGE_CHARACTERISTIC) {
             const attribute_t *record = selected_characteristic();
             if (record) {
@@ -2386,7 +2500,8 @@ static void render(void)
             if (s_lab.confirm_action == MENU_UNBOND) {
                 const gm_ble_device_t *peer = &s_lab.confirm_peer;
                 s_lab.libc->snprintf(detail, sizeof(detail),
-                                     "UNBOND %02X:%02X:%02X:%02X:%02X:%02X type=%u",
+                                     "%s %02X:%02X:%02X:%02X:%02X:%02X type=%u",
+                                     s_lab.confirm_recovery ? "REMOVE OFFLINE BLE BOND?\n" : "UNBOND",
                                      (unsigned)peer->address[5], (unsigned)peer->address[4],
                                      (unsigned)peer->address[3], (unsigned)peer->address[2],
                                      (unsigned)peer->address[1], (unsigned)peer->address[0],
@@ -2599,9 +2714,7 @@ static void activate(void)
             bool connect_only = !saved_page && !bond_page &&
                 (scan_list ? s_lab.scan_connect_only : s_lab.advanced);
             run_action(bond_page ? MENU_UNBOND : connect_only ? MENU_CONNECT : MENU_AUTO_CONNECT);
-        } else if (bond_page && s_lab.bonds_valid && !s_lab.bond_count) {
-            say(no_plugin_bonds);
-        } else if (saved_page) {
+        } else if (saved_page || bond_page) {
             page_hint();
         } else if (!s_lab.scanning && !device_rows()) {
             say("No device list. Use Scan & Connect to refresh.");
@@ -2897,7 +3010,12 @@ gm_plugin_result_t gm_plugin_entry(const gm_plugin_host_api_t *host, gm_plugin_d
     if (result != GM_PLUGIN_OK && result != GM_PLUGIN_ENOTSUP) {
         return result;
     }
-    result = gm_plugin_ble_bond_list_get(host, &s_lab.bond_list);
+    result = gm_plugin_ble_bond_list_v2_get(host, &s_lab.bond_list_v2);
+    if (result == GM_PLUGIN_OK) {
+        s_lab.bond_list = &s_lab.bond_list_v2->v1;
+    } else if (result == GM_PLUGIN_ENOTSUP) {
+        result = gm_plugin_ble_bond_list_get(host, &s_lab.bond_list);
+    }
     if (result != GM_PLUGIN_OK && result != GM_PLUGIN_ENOTSUP) {
         return result;
     }

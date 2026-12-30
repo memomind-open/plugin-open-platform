@@ -95,17 +95,24 @@ typedef struct {
     uint8_t subscriptions;
 } gm_ble_session_state_t;
 
+/* SCAN_RESULT.properties: observed during this scan, not a pairing guarantee.
+ * OBSERVE_ONLY includes broadcasts and unconfirmed legacy scan responses.
+ * Zero = older Host or no radio evidence; connected HOGP is attachable. */
+#define GM_BLE_SCAN_CONNECTABLE  1U
+#define GM_BLE_SCAN_OBSERVE_ONLY 2U
+
 /* SERVICE.properties for discover_all(); characteristic properties stay ATT bits. */
 #define GM_BLE_SERVICE_PRIMARY   1U
 #define GM_BLE_SERVICE_SECONDARY 2U
 
-/* BONDED_DEVICE.properties for the optional bonded accessory list (ID 8). */
+/* BONDED_DEVICE.properties for the optional accessory lists (ID 8). */
 #define GM_BLE_BOND_SYSTEM_HOGP 1U
+#define GM_BLE_BOND_RECOVERABLE 2U /* ID 8 v2 only: cleanup, not reconnect. */
 
 /* RESULT(CONNECT).properties on EBUSY; older firmware leaves it zero. */
 #define GM_BLE_CONNECT_PLUGIN_LIMIT     1U
 #define GM_BLE_CONNECT_SLOT_UNAVAILABLE 2U /* No slot assignable to this request. */
-#define GM_BLE_CONNECT_BOND_LIMIT       3U /* Plugin bond records are full. */
+#define GM_BLE_CONNECT_BOND_LIMIT       3U /* BLE bond store or shared accessory quota full. */
 /* Compatibility alias for existing plugin source. */
 #define GM_BLE_CONNECT_LE_SLOTS GM_BLE_CONNECT_SLOT_UNAVAILABLE
 
@@ -206,9 +213,9 @@ typedef struct {
  * reports completion. WRITE_NO_RESPONSE only reports local submission. Busy and
  * queue-full are explicit errors; no automatic retries of writes are performed.
  * RESULT(CONNECT)/EBUSY with GM_BLE_CONNECT_BOND_LIMIT in properties means
- * plugin bond records are full. A peer without a recognized existing bond is
- * rejected before a new link, even if it needs no pairing. Unpair a managed
- * accessory before retrying. Known bonds and shared live HOGP remain eligible.
+ * the BLE bond store or shared accessory quota is full. New peers are
+ * rejected even without pairing. Review the available unpair list first;
+ * known bonds and shared live HOGP remain eligible.
  * Scan results normally match advertisement data, not the complete remote DB.
  * A successful scan also reports a connected HOGP peer matching the known HID
  * UUID/name filters, even without advertising: connected/hid_ready are set,
@@ -256,6 +263,16 @@ typedef struct {
  * passed to connect, but App-owned HOGP cannot be unbonded by a plugin.
  * The optional list is bounded by GM_BLE_BONDED_ACCESSORY_MAX. ID 6's
  * get_bonded_devices continues listing plugin-owned bonds only.
+ *
+ * Optional ID 8 v2 (gm_plugin_ble_bond_list_v2_get) adds get_bond_records.
+ * Use the helper to verify the version and size through the v1 slot before
+ * accessing either v2 function. Same events as v1, plus verified offline
+ * BLE accessory bonds without a current owner, marked GM_BLE_BOND_RECOVERABLE.
+ * These rows are cleanup-only:
+ * after explicit confirmation, pass the exact identity to unbond_recovered.
+ * The Host rechecks eligibility and reports RESULT(UNBOND). No Classic, phone,
+ * system or unverified bond can be removed through this API. Never fall back
+ * to ordinary unbond for a recovery row.
  *
  * unbond(client, identity, request): offline-only; disconnect and wait for the
  * actual disconnect event first. Unknown/unmanaged/system/HOGP identities are
