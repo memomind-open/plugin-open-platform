@@ -3,6 +3,42 @@
 
 #include "gm_plugin_extensions.h"
 
+/* Optional RESULT(CONNECT)/EBUSY/BOND_LIMIT payload, independent of ID 8.
+ * Only aggregate counts are exposed. Managed is a subset of used, not the
+ * number of records that are currently safe to remove. */
+#define GM_BLE_LIMIT_SMP         1U
+#define GM_BLE_LIMIT_ACCESSORIES 2U
+
+typedef struct {
+    uint8_t kind;
+    uint8_t used;
+    uint8_t limit;
+    uint8_t managed;
+} gm_ble_bond_limit_info_t;
+
+/* Copy the v1 counters while event->data is valid. On false, keep the generic
+ * pairing-full prompt for BOND_LIMIT; do not infer counts from the bond list. */
+static inline bool gm_plugin_ble_bond_limit_info(
+    const gm_ble_event_t *event, gm_ble_bond_limit_info_t *info)
+{
+    if (event == NULL || info == NULL || event->struct_size < sizeof(*event)
+        || event->type != GM_BLE_EVENT_RESULT || event->operation != GM_BLE_OP_CONNECT
+        || event->result != GM_PLUGIN_EBUSY || event->properties != GM_BLE_CONNECT_BOND_LIMIT
+        || event->data_length != 5U || event->data == NULL) {
+        return false;
+    }
+    const uint8_t *data = event->data;
+    if (data[0] != 1U || (data[1] != GM_BLE_LIMIT_SMP && data[1] != GM_BLE_LIMIT_ACCESSORIES)
+        || data[3] == 0 || data[2] < data[3] || data[4] > data[2]) {
+        return false;
+    }
+    info->kind = data[1];
+    info->used = data[2];
+    info->limit = data[3];
+    info->managed = data[4];
+    return true;
+}
+
 /* Resolve the complete, optional native BLE GATT table. This does not open a
  * client or access the radio. The caller still validates the core Host used by
  * its plugin. Old firmware/Studio may return ENOTSUP; handle that explicitly.
@@ -99,6 +135,33 @@ static inline gm_plugin_result_t gm_plugin_ble_bond_list_get(
     const gm_plugin_ble_gatt_bond_list_extension_api_t *table =
         (const gm_plugin_ble_gatt_bond_list_extension_api_t *)found;
     if (table == NULL || table->get_bonded_accessories == NULL) {
+        return GM_PLUGIN_ENOTSUP;
+    }
+    *bond_list = table;
+    return GM_PLUGIN_OK;
+}
+
+/* ID 8 v1 is only one slot. Query that slot synchronously before converting
+ * its pointer; OK, old-host errors and any other layout are not v2 proof. */
+static inline gm_plugin_result_t gm_plugin_ble_bond_list_v2_get(
+    const gm_plugin_host_api_t *host,
+    const gm_plugin_ble_gatt_bond_list_v2_extension_api_t **bond_list)
+{
+    if (bond_list == NULL) {
+        return GM_PLUGIN_EINVAL;
+    }
+    *bond_list = NULL;
+    const gm_plugin_ble_gatt_bond_list_extension_api_t *v1;
+    gm_plugin_result_t result = gm_plugin_ble_bond_list_get(host, &v1);
+    if (result != GM_PLUGIN_OK) {
+        return result;
+    }
+    if (v1->get_bonded_accessories(GM_BLE_BOND_LIST_V2_QUERY, 0) != GM_BLE_BOND_LIST_V2_INFO) {
+        return GM_PLUGIN_ENOTSUP;
+    }
+    const gm_plugin_ble_gatt_bond_list_v2_extension_api_t *table =
+        (const gm_plugin_ble_gatt_bond_list_v2_extension_api_t *)v1;
+    if (table->get_bond_records == NULL || table->unbond_recovered == NULL) {
         return GM_PLUGIN_ENOTSUP;
     }
     *bond_list = table;

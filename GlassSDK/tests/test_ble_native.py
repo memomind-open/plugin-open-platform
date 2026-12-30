@@ -46,6 +46,14 @@ class BleTests(unittest.TestCase):
                      r"\}\s*gm_plugin_ble_gatt_bond_list_extension_api_t;")
         self.assertEqual(re.search(bond_list, sdk_header, re.S).group(),
                          re.search(bond_list, firmware_header, re.S).group())
+        bond_list_v2 = (r"typedef struct gm_plugin_ble_gatt_bond_list_v2_extension_api\s*\{.*?"
+                        r"\}\s*gm_plugin_ble_gatt_bond_list_v2_extension_api_t;")
+        self.assertEqual(re.search(bond_list_v2, sdk_header, re.S).group(),
+                         re.search(bond_list_v2, firmware_header, re.S).group())
+        for name in ("GM_BLE_BOND_LIST_V2_QUERY", "GM_BLE_BOND_LIST_V2_INFO"):
+            definition = rf"^#define {name} .*"
+            self.assertEqual(re.search(definition, sdk_header, re.M).group(),
+                             re.search(definition, firmware_header, re.M).group())
         for header in (sdk_header, firmware_header):
             self.assertRegex(header, r"#define GM_PLUGIN_EXTENSION_BLE_GATT_REFRESH UINT32_C\(7\)")
             self.assertRegex(header, r"#define GM_PLUGIN_EXTENSION_BLE_GATT_BOND_LIST UINT32_C\(8\)")

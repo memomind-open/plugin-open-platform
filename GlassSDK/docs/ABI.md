@@ -198,7 +198,9 @@ Once published, incompatible changes require a new extension ID.
 | `get_session_state` | `SESSION_STATE` is the successful terminal event; errors use `RESULT` |
 | `get_bonded_devices` | Owned `BONDED_DEVICE` entries then terminal `RESULT(GET_BONDED_DEVICES)` |
 | `get_bonded_accessories` (optional ID `8`) | Same event sequence, also listing the App-bound HOGP accessory with an ownership marker |
+| `get_bond_records` (optional ID `8` v2) | Same sequence as v1, plus verified offline BLE accessory records marked for cleanup only |
 | `unbond` | Exact owned identity, offline only; terminal `RESULT(UNBOND)` |
+| `unbond_recovered` (optional ID `8` v2) | Exact cleanup-only identity, offline only; terminal `RESULT(UNBOND)` |
 
 The glasses support one plugin GATT session and one system HOGP link. A
 plugin attaching to the same live HOGP peer consumes no new LE slot. On
@@ -206,12 +208,25 @@ plugin attaching to the same live HOGP peer consumes no new LE slot. On
 `GM_BLE_CONNECT_PLUGIN_LIMIT` (disconnect the existing plugin session first),
 `GM_BLE_CONNECT_SLOT_UNAVAILABLE` (no LE slot can be assigned to this
 request, including when the remaining capacity is reserved for system HOGP),
-or `GM_BLE_CONNECT_BOND_LIMIT` (plugin bond records are full; unpair a managed
-accessory first).
+or `GM_BLE_CONNECT_BOND_LIMIT` (the glasses' BLE bond store or the shared
+accessory quota is full, even if the plugin list is empty).
 The former name `GM_BLE_CONNECT_LE_SLOTS` remains a source-compatible alias
 for the same value (`2`), not a slot count.
 Zero or an unknown value is ordinary busy, including on older firmware.
 No existing link is disconnected on rejection. No event or table layout changed.
+
+For `GM_BLE_CONNECT_BOND_LIMIT`, call
+`gm_plugin_ble_bond_limit_info(event, &info)` from `gm_plugin_ble.h` during the
+callback. The optional five-byte `data` payload is
+`[version=1, kind, used, limit, managed]`. Kind `GM_BLE_LIMIT_SMP` (1) counts
+BLE bonds including protected devices. Kind `GM_BLE_LIMIT_ACCESSORIES` (2)
+counts the shared accessory quota, including an App-bound HOGP reservation.
+`managed` counts ordinary plugin-managed records within `used`, not records
+that can necessarily be removed now. `used - managed` counts all other
+occupants of this quota; it is not a list of phones or unowned bonds.
+No peer identities or extra permissions are supplied. If the helper returns
+false (e.g. older firmware or unknown data), show a generic pairing-full
+message without counts. Do not infer available capacity from list length.
 
 For asynchronous requests, a synchronous `GM_PLUGIN_OK` means **accepted**, not
 remote success. If submission returns an error, do not wait for a completion.
@@ -240,6 +255,15 @@ RSSI 0 in this connected snapshot means unavailable; the scan RSSI threshold
 continues to filter actual radio reports. Later same-address identity/base
 aliases use the live peer's address tuple, so normal address/type deduplication
 updates one row. No new event or API layout is introduced.
+
+For a connection picker, skip `SCAN_RESULT` rows marked
+`GM_BLE_SCAN_OBSERVE_ONLY` unless `device.connected` allows attachment.
+Broadcast-only data remains available to observers. `GM_BLE_SCAN_CONNECTABLE`
+means a connectable report was seen for this address and type in the recent
+scan cache, not that pairing will succeed. A legacy scan response can add a
+name but cannot establish connectability by itself. A later connectable report
+updates an observation-only row even without a name change. Zero is unclassified
+(older Host or a connected snapshot), not a negative result.
 
 Scanning streams results without a per-scan device-count quota. The firmware's
 12-entry recent-fragment/delivery cache rotates; it is not a scan limit or a
@@ -440,17 +464,20 @@ behavior on real hardware; host tests/builds are not hardware certification.
 
 `get_bonded_devices` returns only this manager's fresh, explicitly recorded
 standalone-plugin bonds, intersected with actual SDK records. It never exports
-keys or the phone/global/HOGP/unknown legacy pairing table. The plugin bond
-limit (`GM_BLE_BOND_MAX`, four) is shared by all plugin packages on the glasses.
-At that limit, the Host rejects a new link to any peer without a recognized
+keys or the phone/global/HOGP/unknown legacy pairing table. The accessory bond
+limit (`GM_BLE_BOND_MAX`, four) is shared by plugin packages and App HOGP.
+At that limit or when the underlying BLE bond store is full, the Host rejects
+a new link to any peer without a recognized
 existing bond, even if that peer permits unencrypted GATT access. The rejection
 is a `RESULT(CONNECT)` with `GM_PLUGIN_EBUSY` and
-`properties == GM_BLE_CONNECT_BOND_LIMIT`, not a `PAIR` result or a measurement
-of free slots in the underlying SMP key store. Known bonded peers and
+`properties == GM_BLE_CONNECT_BOND_LIMIT`, not a `PAIR` result. Known bonded peers and
 attachments to an existing shared HOGP link remain eligible for connection.
-This check never evicts an existing bond. Direct the user to unpair a managed
-accessory before retrying, or use the stable identity returned in the bonded
-device list to reconnect to an existing bond.
+This check never evicts an existing bond. Offer a fresh **Unpair** list even
+when the optional quota payload reports `managed == 0`: cleanup-only rows
+are not managed bonds. If no removable rows are available, explain that
+protected records can occupy capacity without appearing in this list. Do not
+retry pairing automatically or treat a count as authorization to delete.
+For a normal reconnect, use a reconnectable row's stable identity.
 
 Ownership survives plugin unload/reboot but is **not** a per-package security
 ACL. Failed/corrupt ownership storage is conservative: encryption success alone
@@ -469,6 +496,42 @@ reconnect and unpair lists, but direct users to the App to unpair a marked peer.
 The marker is a snapshot: the Host still checks current ownership when an
 unbond request executes. Without ID `8`, fall back to ID `6`'s unchanged
 plugin-owned list.
+
+For explicit cleanup, resolve optional **ID `8` v2** with
+`gm_plugin_ble_bond_list_v2_get(host, &v2)`. ID `8` alone guarantees only
+the original one-slot table. The v2 table embeds that exact table as its first
+member, `v1`; ordinary v1 calls still return the original list. The helper
+calls `v1->get_bonded_accessories(GM_BLE_BOND_LIST_V2_QUERY, 0)` to probe
+the layout synchronously. This reserved pair opens no client, submits no
+request and generates no event. Only the exact `GM_BLE_BOND_LIST_V2_INFO`
+marker (version and table size, `0x424C020C` on RV32) permits reading the
+two extra slots. Both must be non-null. A legacy error such as `EINVAL`,
+`OK` or any other value is **not** a match. Never cast a v1-only table to
+v2 or inspect its tail to check for support.
+
+`v2->get_bond_records(client, request)` returns the v1 categories
+and can include offline BLE accessory bonds whose former management record is
+missing but whose accessory origin the Host can still verify. The same
+`GM_BLE_BONDED_ACCESSORY_MAX` bound applies. This is **not** a global pairing
+inventory. The Host requires evidence of independent plugin pairing, such as
+a pending ownership write or verified standalone HID history. The absence
+of an ownership record alone is not evidence. Primary phone, ANCS, Classic-
+associated and unverified records stay hidden, even if a stale plugin entry
+remains. App-bound HOGP rows are for GATT reconnect, never for removal here.
+No keys are returned.
+
+Stage `BONDED_DEVICE` rows by request ID until a successful
+`RESULT(GET_BONDED_DEVICES)`. Discard partial or failed lists. On
+`GM_PLUGIN_ENOTSUP`, fall back to ID `8` v1 then ID `6` for listing only.
+Keep the normal connect and unpair policy for unmarked and App-bound entries.
+A row with `properties & GM_BLE_BOND_RECOVERABLE` is **cleanup only**. Do not
+reconnect from that row, adopt it, or pass it to ordinary `unbond`. After
+explicit user confirmation of the exact stable identity, call
+`v2->unbond_recovered(client, &identity, request)`. The Host checks
+eligibility again at execution; the list is not deletion authority. This call
+never disconnects a peer or deletes a Classic, phone, system or managed bond.
+Wait for the matching `RESULT(UNBOND)`; on rejection or failure, refresh the
+list before retrying. Never substitute another removal API.
 
 Use the exact `BONDED_DEVICE` stable identity tuple (address type `2` public
 identity or `3` random identity) for `unbond`. First disconnect and wait for the

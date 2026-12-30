@@ -33,6 +33,13 @@ Full metadata is cached only within a connection session. Optional ID `7`
 adds one force-refresh call on the same client; it leaves ID `6` unchanged.
 Optional ID `8` adds an accessory list including the marked App-bound HOGP
 peer for GATT reconnect; it does not grant additional unpair permissions.
+ID `8` v2 adds a separate list and explicit offline cleanup for BLE
+accessory records the firmware can still verify despite missing ownership.
+Use `gm_plugin_ble_bond_list_v2_get` to verify the version and size through
+the original v1 slot before accessing either v2 function. An older Host can
+support v1 without v2; neither the extension ID nor a generic OK proves v2.
+Cleanup-only rows are not reconnect targets. Unverified records remain hidden;
+this does not expose the global pairing table or a Classic unpair operation.
 
 Per-pixel plugins lock a Host-owned GRAY_4 framebuffer slice and draw into it
 directly; neither side allocates another framebuffer. Text uses LVGL labels,
