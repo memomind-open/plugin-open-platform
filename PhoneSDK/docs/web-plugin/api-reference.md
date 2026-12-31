@@ -392,13 +392,15 @@ Hiding, suspending, reloading, or closing the plugin stops audio and closes any
 active stream. A plugin may use browser audio only when the Host audio
 capability is absent, not as a fallback after a native operation fails.
 
-## Foreground location
+## Phone location
 
 - `location.getCurrentPosition`
 - `location.watchPosition`
 - `location.clearWatch`
 - Events: `location.position`, `location.error`.
 
-Requires `location.foreground` and phone system permission. See
-[Foreground location](location.md) for parameters, WGS84 results, timeout,
-foreground cancellation and errors.
+Requires `location.foreground` and phone system permission. With permission
+already granted, the current App host supports one-shot requests and watches
+while the App is in the background or the phone is locked, as long as the
+plugin page remains open. See [Phone location](location.md) for WGS84 results,
+first-fix timeouts, cleanup and errors.

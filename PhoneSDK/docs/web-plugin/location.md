@@ -1,13 +1,18 @@
-# Foreground location
+# Phone location
 
 Location comes from the **phone**, not a glasses GPS or a Bluetooth message.
 Declare `{ "name": "location.foreground", "required": true }` in the current
 manifest permission list. Both the App's plugin authorization and the phone's
 system location permission are required. Location service must be enabled.
 
-The App source supports Android, iOS and OHOS; availability still depends on the
-host build and runtime. Check `gm.runtime.getCapabilities()` rather than assuming
-that every simulator or browser provides a native position source.
+The current Android, iOS and OHOS App hosts support location while the App is
+in the background or the phone is locked, provided the plugin page stays open.
+Use the same `location.foreground` permission. There is no separate
+`location.background` plugin permission.
+
+Check `gm.runtime.getCapabilities()` for the available methods. Older hosts may
+provide these methods only in the foreground. Test background behavior on the
+target phone and App build.
 
 ## Methods
 
@@ -54,20 +59,31 @@ const offError = gm.location.onError(({ watchId, error }) => {
 // offPosition(); offError();
 ```
 
-One-shot calls ignore positions timestamped before the request or in the future.
-Watch delivery is limited to at most one position per second. `timeoutMs` is an
-initial/no-valid-position deadline, not the report interval: accepted positions
-refresh it. A timeout ends the watch rather than generating an endless stream
-of repeated errors.
+The App ignores positions timestamped before the request or in the future.
+`timeoutMs` limits the wait for the first valid position, not the interval
+between updates. A timeout ends the operation. After the first fix, a watch
+stays active even if the phone is stationary and the OS sends no new positions.
+The App delivers at most one position per second, not a guaranteed update rate.
 
-## Foreground and cleanup
+## Background location and cleanup
 
-The plugin page must be visible and the App resumed. Hiding/suspending the page,
-backgrounding the App, closing the runtime or invalidating authorization cancels
-location work and releases the subscription. Returning to the foreground does
-not silently restart an old watch; explicitly start a new one if still needed.
-Do not depend on receiving a final error event after the runtime loses permission
-or visibility: events are filtered by the current lifecycle and authorization.
+Obtain permission while the App is in the foreground. The App cannot prompt
+for system location permission in the background. If that permission is missing,
+the request fails with `SYSTEM_PERMISSION_DENIED` without showing a dialog.
+
+| What happens | Effect on phone location |
+| --- | --- |
+| The user switches to another app or locks the phone, leaving the plugin page open | The plugin can call `getCurrentPosition` or start a watch. An existing watch continues even if the runtime reports `suspended`. |
+| The user returns to the same active session | Keep the existing watch. Starting another operation while it is active returns `BUSY`. |
+| The user leaves the plugin page, the host detaches or closes the runtime, or authorization is revoked | Location work stops. A canceled watch does not restart automatically. |
+
+When the feature no longer needs location, call `clearWatch` and remove the
+listeners. After a page reload or runtime replacement, register listeners again
+and start a new watch if needed. Do not reuse the old watch ID or rely on a
+final error event after the page closes or permission is revoked.
+
+Desktop Studio and Browser Studio simulate location. Hiding the simulator page
+cancels its watch; this does not reproduce phone lock-screen behavior.
 
 ## Errors
 
@@ -75,11 +91,11 @@ or visibility: events are filtered by the current lifecycle and authorization.
 | --- | --- |
 | `INVALID_REQUEST` | Fix the options or watch ID type |
 | `BUSY` | Finish/clear the existing operation first |
-| `PERMISSION_DENIED` | Plugin permission missing, revoked, or page not foreground |
-| `SYSTEM_PERMISSION_DENIED` | Phone OS denied location; respect the user's choice |
+| `PERMISSION_DENIED` | Plugin permission missing or revoked, or the plugin page is no longer attached (`NOT_FOREGROUND`) |
+| `SYSTEM_PERMISSION_DENIED` | System permission denied or unavailable without a foreground prompt |
 | `LOCATION_SERVICE_DISABLED` | Phone location service is off |
 | `CAPABILITY_UNAVAILABLE` | Platform/source unavailable or prior cleanup failed |
-| `TIMEOUT` | No usable position within the deadline |
+| `TIMEOUT` | No first valid position within the deadline |
 | `POSITION_UNAVAILABLE` | Invalid position, ended source stream or source failure |
 | `RUNTIME_CLOSED` | Operation cancelled by runtime closure/replacement |
 
