@@ -27,7 +27,7 @@ tool included in the DevKit ZIP.
 ## Detailed capability contracts
 
 - [Paired-plugin application messages](application-messaging.md)
-- [Foreground phone location](location.md)
+- [Phone location and background updates](location.md)
 - [Current permissions and capability boundaries](capability-contract.md)
 
 ## Native Bluetooth clients

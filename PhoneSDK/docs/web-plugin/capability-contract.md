@@ -102,5 +102,5 @@ optional capabilities may be absent or denied and need a usable fallback.
   SDK convenience helpers are not additional raw Bridge methods. Read the audio
   contract in [API reference](api-reference.md).
 
-See [application messaging](application-messaging.md), [foreground location](location.md),
+See [application messaging](application-messaging.md), [phone location and background updates](location.md),
 [package format](package-format.md) and [permission debugging](permission-debug.md).
